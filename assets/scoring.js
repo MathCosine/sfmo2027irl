@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   guts_points: [1, 2, 3, 4, 5, 6],
   freeze_minutes: 10,
   freeze_mode: 'auto', // 'auto' | 'frozen' | 'live'
-  md_problems: 30,
+  md_problems: 20,
   md_start: 200,
   md_decay: 0.01, // points lost per second while the round clock runs
   md_rescue: 20,

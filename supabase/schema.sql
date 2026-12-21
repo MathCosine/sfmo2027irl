@@ -26,7 +26,7 @@ create table if not exists settings (
   freeze_mode         text     not null default 'auto' check (freeze_mode in ('auto', 'frozen', 'live')),
   guts_snapshot       jsonb,                -- what the public board shows while frozen
   guts_frozen_at      timestamptz,
-  md_problems         smallint not null default 30,
+  md_problems         smallint not null default 20,
   md_start            numeric  not null default 200,
   md_decay            numeric  not null default 0.01,
   md_rescue           numeric  not null default 20,
@@ -761,4 +761,4 @@ select 'individual', g from generate_series(1, 20) g on conflict do nothing;
 insert into answer_key (round, problem)
 select 'guts', g from generate_series(1, 24) g on conflict do nothing;
 insert into answer_key (round, problem)
-select 'mystery', g from generate_series(1, 30) g on conflict do nothing;
+select 'mystery', g from generate_series(1, 20) g on conflict do nothing;

@@ -1,11 +1,11 @@
 // Entering papers: Individual sheets and Guts sets.
 
-import { h, fill, toast, confirmBox, enterMovesOn, fmtTime, plural } from './ui.js?v=2026.12.21.1';
+import { h, fill, toast, confirmBox, enterMovesOn, fmtTime, plural } from './ui.js?v=2026.12.21.2';
 import {
   parseStudentId, normTeam, markAnswer, gradeSheet, gradeGutsSet, gutsProblemNumber, keyGaps, teamSort,
   lockKeeper, draftKeeper, sameAnswers, padAnswers, clockSummary, gutsShouldFreeze, MARK_WORD, MEMBER_LETTERS,
-} from './screens-common.js?v=2026.12.21.1';
-import { countTo, flashDone, flip, rollText, shake } from './motion.js?v=2026.12.21.1';
+} from './screens-common.js?v=2026.12.21.2';
+import { countTo, flashDone, flip, rollText, shake } from './motion.js?v=2026.12.21.2';
 
 const LOCK_RETRY_MS = 10000;
 

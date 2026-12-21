@@ -1,14 +1,14 @@
 // The grading portal: sign-in, the page frame and the router.
 
-import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.21.1';
-import { createStore } from './store.js?v=2026.12.21.1';
-import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.21.1';
-import { h, fill, confirmBox } from './ui.js?v=2026.12.21.1';
-import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.21.1';
-import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.21.1';
-import { mysteryScreen } from './screens-mystery.js?v=2026.12.21.1';
-import { resultsScreen } from './screens-results.js?v=2026.12.21.1';
-import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.21.1';
+import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.21.2';
+import { createStore } from './store.js?v=2026.12.21.2';
+import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.21.2';
+import { h, fill, confirmBox } from './ui.js?v=2026.12.21.2';
+import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.21.2';
+import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.21.2';
+import { mysteryScreen } from './screens-mystery.js?v=2026.12.21.2';
+import { resultsScreen } from './screens-results.js?v=2026.12.21.2';
+import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.21.2';
 
 const cfg = resolvedConfig(location.search);
 const root = document.getElementById('app');

@@ -7,7 +7,7 @@
 import {
   loginFor, clockElapsed, gutsShouldFreeze, gutsStandings, indexKey, withDefaults,
   normTeam, markAnswer, mysteryReplay, MYSTERY_KINDS, STAFF_EVENTS, WINDOW_EVENTS, STAFF_DEFAULTS,
-} from './scoring.js?v=2026.12.21.1';
+} from './scoring.js?v=2026.12.21.2';
 
 const SUPABASE_JS = new URL('./vendor/supabase-js-2.45.4/supabase.js', import.meta.url).href;
 
@@ -916,7 +916,7 @@ function demoStore(cfg) {
     for (let i = 0; i < 26; i++) {
       t += 10 + Math.floor(rnd() * 20);
       const team = fresh.teams[Math.floor(rnd() * fresh.teams.length)].team;
-      const problem = 1 + Math.floor(rnd() * 20);
+      const problem = 1 + Math.floor(rnd() * 15);
       if (fresh.events.some((e) => e.team === team && e.problem === problem)) continue;
       const sabotage = rnd() < 0.45;
       let target = null;

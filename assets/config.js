@@ -7,7 +7,7 @@
 
 // Bump on every deploy, together with data-app-version in the three HTML
 // files and every ?v= import. A unit test checks they all agree.
-export const APP_VERSION = '2026.12.21.1';
+export const APP_VERSION = '2026.12.21.2';
 
 export const CONFIG = {
   SUPABASE_URL: 'https://auyqatsqxhfdxlsmmiev.supabase.co',

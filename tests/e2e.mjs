@@ -187,12 +187,12 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await signIn(page);
   await loadSample(page);
   await go(page, 'mystery');
-  // Problem 25 is unused in the sample; its key is 225.
+  // Problems 16-20 are unused in the sample; the key for p is 200+p.
   await page.fill('#md-team', '01');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '25');
+  await page.fill('#md-problem', '16');
   await page.press('#md-problem', 'Enter');
-  await page.fill('#md-answer', '225');
+  await page.fill('#md-answer', '216');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.verdict-right');
   await page.click('.btn-rescue');
@@ -205,8 +205,8 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await page.waitForSelector('.effect-double');
   await page.fill('#md-team', '02');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '26');
-  await page.fill('#md-answer', '226');
+  await page.fill('#md-problem', '17');
+  await page.fill('#md-answer', '217');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.btn-rescue:has-text("+40")');
   await page.click('.btn-rescue');
@@ -218,8 +218,8 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await page.waitForSelector('.effect-quiet');
   await page.fill('#md-team', '03');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '27');
-  await page.fill('#md-answer', '227');
+  await page.fill('#md-problem', '18');
+  await page.fill('#md-answer', '218');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.verdict-right');
   expect(await page.isDisabled('.btn-sabotage'), 'sabotage should be off during quiet running');

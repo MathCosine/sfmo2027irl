@@ -2,12 +2,12 @@
 // the team chooses to rescue its own sub or sabotage another team's.
 // Admins also run the staff events here, which treat every team the same.
 
-import { h, fill, toast, confirmBox, fmtTime, plural } from './ui.js?v=2026.12.21.1';
+import { h, fill, toast, confirmBox, fmtTime, plural } from './ui.js?v=2026.12.21.2';
 import {
   normTeam, teamSort, clockElapsed, clockSummary, formatClock, mysteryReplay, mysteryCheck, sortEvents,
   activeWindows, STAFF_EVENTS, STAFF_DEFAULTS,
-} from './screens-common.js?v=2026.12.21.1';
-import { flip, countTo, rollText, slideIndicator, shake } from './motion.js?v=2026.12.21.1';
+} from './screens-common.js?v=2026.12.21.2';
+import { flip, countTo, rollText, slideIndicator, shake } from './motion.js?v=2026.12.21.2';
 
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 

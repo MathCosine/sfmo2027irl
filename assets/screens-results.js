@@ -1,12 +1,12 @@
 // Results: standings for every round, the combined team score, a per-problem
 // check that catches a wrong key early, and CSV exports.
 
-import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.21.1';
-import { flip, slideIndicator } from './motion.js?v=2026.12.21.1';
+import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.21.2';
+import { flip, slideIndicator } from './motion.js?v=2026.12.21.2';
 import {
   individualStandings, gutsStandings, mysteryStandings, combinedStandings, clockElapsed, clockPhase,
   keyGaps, toCsv, normAnswer, markAnswer, gutsProblemNumber, formatClock, ordinal, table, td,
-} from './screens-common.js?v=2026.12.21.1';
+} from './screens-common.js?v=2026.12.21.2';
 
 const TABS = [
   ['overall', 'Teams overall'],

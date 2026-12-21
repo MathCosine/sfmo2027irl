@@ -1,0 +1,137 @@
+# SFMO 2027 grading
+
+Contest-day grading for the in-person division of the San Francisco Math Open
+(Saturday, January 16, 2027). Graders type in the answers written on each paper.
+The site marks them against the answer key and keeps the standings up to date.
+
+- `index.html`: the grading site (sign-in required).
+- `guts.html`: Guts board for the projector (no sign-in, in-person teams only).
+- `mystery.html`: Mystery Dive board for the projector (no sign-in).
+
+It is a static site with no build step. Data lives in the Supabase project
+**sfmo-grading**.
+
+## Rounds and scoring
+
+| Round | What is entered | Score |
+| --- | --- | --- |
+| Individual (20 problems, 60 min) | Each student's 20 answers, by student ID such as `07A` | 1 point per correct answer |
+| Guts (6 sets of 4, 60 min) | Each team's answers, one set at a time | Points per set are set in Admin → Settings (default 1 to 6) |
+| Mystery Dive (team round, 45 min) | Each answer a team brings to the desk | See below |
+
+**Teams overall** = 3 × (best 3 of 4 individual scores) + 1 × Guts + 1 × Mystery Dive.
+The weights are in Admin → Settings.
+
+**Mystery Dive.** Every team starts at 200. A score drops 0.01 points a second
+while the round clock runs. For each correct answer the team chooses:
+
+- **Rescue:** +20 to its own score.
+- **Sabotage:** −10 to another team.
+
+Each problem counts once per team. A team that reaches 0 is at **Rock Bottom**.
+It can still sabotage, but it cannot gain points, and it scores 0 for the round.
+
+Admins can start staff events from the Mystery Dive page. Each one treats every
+team the same, and each is logged, can be undone, and shows on the board.
+The admin can change the numbers before starting one.
+
+| Event | Effect (default) |
+| --- | --- |
+| Supply drop | +15 to every team not at Rock Bottom |
+| Salvage | Every team at Rock Bottom goes back to 10 and can gain points again |
+| Calm water | Scores stop dropping for 2 minutes |
+| Double rescue | Rescues are worth 2× for 3 minutes |
+| Quiet running | No sabotage for 2 minutes |
+
+Answers are compared after removing spaces and case. In the key, `|` separates
+answers that are all accepted (for example `3/4|0.75`). Without that, `3/4` and
+`0.75` are different answers.
+
+## Accounts
+
+Each person signs in with their own name and password. Roles:
+
+- **Admin:** everything, including the answer key, teams, clocks, settings and accounts.
+- **Grader:** enters papers and Mystery Dive answers, and sees the results.
+- **Parent volunteer:** the same as a grader.
+
+To add parent volunteers, use Admin → Accounts → Add several. Paste one name
+per line. Each person gets a password that is shown once, with a page to print.
+
+In the Supabase dashboard, keep **Authentication → Sign In / Providers →
+Allow new users to sign up** turned off. Accounts are made only from the
+Accounts page.
+
+## Publishing on GitHub Pages
+
+1. Merge this branch into `main`.
+2. In the repository, open **Settings → Pages**.
+3. Under "Build and deployment", choose **Deploy from a branch**, then `main` and `/ (root)`.
+4. The site appears at `https://<owner>.github.io/<repo>/`. The boards are
+   `…/guts.html` and `…/mystery.html`.
+
+After changing any file, raise `APP_VERSION` in `assets/config.js`. Then
+change every `?v=` in the HTML and JS files to the new value
+(`npm test` checks that they all match). Pages open on the day then load the
+new files instead of old cached ones.
+
+Supabase pauses free projects after about a week with no use. Open the site a
+day or two before the contest. If the project is paused, restore it from the
+Supabase dashboard.
+
+## Practice mode
+
+Add `?demo=1` to any page, for example `index.html?demo=1`. Everything stays in
+that browser and never reaches the real results. Any name signs in, and the
+password `admin` opens the admin pages. Admin → Settings → Load a sample
+contest fills it with made-up teams and papers to try things on.
+
+## Contest-day checklist
+
+**Before the day**
+
+- [ ] Admin → Answer key: enter all three keys. Results → Problem check shows
+      which answers people got wrong most often, which catches key typos.
+- [ ] Admin → Teams: set the number of teams, or import the registration CSV.
+- [ ] Admin → Accounts: every grader and volunteer has an account and their password.
+- [ ] Admin → Settings: check the guts points per set, the Mystery Dive numbers
+      and the weights.
+- [ ] Practice once with `?demo=1`, then do a rehearsal on the real site. After the
+      rehearsal, use Admin → Settings → Clear results.
+
+**On the day**
+
+- [ ] Projector laptop: open the Guts board link from Admin → Clocks and press F11.
+- [ ] Start each round's clock from Admin → Clocks or from the round's page.
+- [ ] The Guts board freezes 10 minutes before the end (Admin → Clocks).
+      Entering keeps working, and the Results page stays live.
+- [ ] If the network drops, keep the paper. Anything not saved shows a message
+      and stays in the boxes until it saves.
+
+**Afterwards**
+
+- [ ] Results → Download CSV for each tab.
+
+## Files
+
+| Path | What it is |
+| --- | --- |
+| `assets/config.js` | Supabase URL and public key, contest settings, `APP_VERSION` |
+| `assets/scoring.js` | All scoring rules (shared by the site, the boards and the tests) |
+| `assets/store.js` | Data layer: live Supabase, or practice mode in the browser |
+| `assets/app.js`, `assets/screens-*.js` | The grading site |
+| `assets/board-*.js`, `assets/board.css` | The projector boards |
+| `supabase/schema.sql` | Tables, row-level security and functions (safe to run again) |
+| `assets/fonts/` | Fraunces, Schibsted Grotesk and JetBrains Mono (SIL Open Font License) |
+
+## Tests
+
+```sh
+npm test                       # scoring rules
+DATABASE_URL=postgres://… npm run test:db   # schema on a throwaway Postgres 16
+npm run test:e2e               # browser tests in practice mode (needs Playwright)
+```
+
+The database test also measures size. A full contest (60 teams, 240 sheets,
+360 guts sets, 3000 Mystery Dive actions) uses about 1 MB, well inside the free
+tier's 500 MB.

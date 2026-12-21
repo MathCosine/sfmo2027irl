@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-app-version="2026.12.21.1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Mystery Dive · SFMO 2027</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2315140f'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='%23ece6d8' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="assets/board.css?v=2026.12.21.1">
+  <script src="assets/vendor/supabase-js-2.45.4/supabase.js?v=2026.12.21.1" defer></script>
+  <script type="module" src="assets/board-mystery.js?v=2026.12.21.1"></script>
+</head>
+<body>
+  <header class="b-top">
+    <div class="b-brand"><span class="b-eyebrow" id="contest">SFMO 2027</span><span class="b-title">Mystery Dive</span></div>
+    <div class="b-time"><div class="b-clock" id="clock" role="timer"></div><div class="b-sub" id="clock-sub"></div></div>
+  </header>
+  <div class="m-wrap">
+    <main class="sea" id="sea" aria-label="Every team's sub, deeper means a lower score"><div class="surface"></div><div class="floor"></div></main>
+    <aside class="side">
+      <section id="effects-box" hidden><h2>Running now</h2><div class="effects" id="effects"></div></section>
+      <section><h2>Leaders</h2><ol class="board-list" id="leaders"></ol></section>
+      <section class="ticker-box"><h2>Latest</h2><ol class="ticker" id="ticker"></ol></section>
+    </aside>
+  </div>
+  <footer class="b-foot"><span class="b-conn" id="conn">Connecting…</span><span class="b-dots" id="dots"></span><span id="pageinfo"></span></footer>
+</body>
+</html>

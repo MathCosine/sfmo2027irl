@@ -246,7 +246,7 @@ await check('guts board draws from practice data', async (page) => {
   await signIn(page);
   await loadSample(page);
   await page.goto(`${BASE}/guts.html?demo=1`);
-  await page.waitForSelector('.board-row', { timeout: 8000 });
+  await page.waitForSelector('.g-row', { timeout: 8000 });
   await page.screenshot({ path: join(OUT, 'board-guts.png') });
 });
 

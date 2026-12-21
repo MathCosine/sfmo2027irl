@@ -16,10 +16,13 @@ import { normAnswer, gutsStandings, indexKey, withDefaults, mysteryStandings } f
 const BASE = process.env.DATABASE_URL || 'postgres://postgres@localhost:5432/postgres';
 const DB = 'sfmo_grading_test';
 const schema = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+const authStub = readFileSync(new URL('./auth-stub.sql', import.meta.url), 'utf8');
 
-const STAFF = { role: 'authenticated', email: 'staff@sfmo.local' };
-const ADMIN = { role: 'authenticated', email: 'admin@sfmo.local' };
-const STRANGER = { role: 'authenticated', email: 'someone@example.com' };
+// Signed-in people are identified the way Supabase does it: the JWT's sub.
+const ADMIN = { role: 'authenticated', sub: '00000000-0000-4000-8000-00000000000a', name: 'Thomas Ni' };
+const STAFF = { role: 'authenticated', sub: '00000000-0000-4000-8000-00000000000b', name: 'Seojin Lee' };
+const STAFF2 = { role: 'authenticated', sub: '00000000-0000-4000-8000-00000000000c', name: 'Rylan Zhang' };
+const STRANGER = { role: 'authenticated', sub: '00000000-0000-4000-8000-0000000000ff' };
 const ANON = { role: 'anon' };
 
 let passed = 0;
@@ -58,7 +61,7 @@ async function as(who, sql, params = [], client = null) {
   try {
     await c.query('begin');
     await c.query(`select set_config('role', $1, true)`, [who.role]);
-    await c.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(who.email ? { email: who.email, role: who.role } : { role: who.role })]);
+    await c.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(who.sub ? { sub: who.sub, role: who.role } : { role: who.role })]);
     const r = await c.query(sql, params);
     await c.query('commit');
     return r;
@@ -83,11 +86,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 console.log('schema');
 await check('applies to an empty database', async () => {
+  await pool.query(authStub);
   await pool.query(schema);
 });
 await check('re-applies cleanly (safe to re-run)', async () => {
   await pool.query(schema);
 });
+// The first admin is created by hand (as on Supabase); the rest through the portal.
+for (const p of [ADMIN, STAFF, STAFF2]) {
+  await pool.query(`insert into auth.users (id, email) values ($1, $2)`, [p.sub, `${p.sub}@sfmo.local`]);
+}
+await pool.query(`insert into staff (id, login, name, role) values ($1, 'thomas.ni', 'Thomas Ni', 'admin'), ($2, 'seojin.lee', 'Seojin Lee', 'grader'), ($3, 'rylan.zhang', 'Rylan Zhang', 'grader')`, [ADMIN.sub, STAFF.sub, STAFF2.sub]);
 
 console.log('answer matching');
 await check('SQL norm_answer agrees with normAnswer on every case', async () => {
@@ -108,13 +117,13 @@ await check('answer_right: alternatives, blanks, unset keys', async () => {
 
 console.log('who can do what');
 await check('anonymous: no table, only the two boards', async () => {
-  for (const t of ['settings', 'teams', 'students', 'answer_key', 'sheets', 'guts_sets', 'mystery_events', 'claims', 'graders', 'clocks']) {
+  for (const t of ['settings', 'teams', 'students', 'answer_key', 'sheets', 'guts_sets', 'mystery_events', 'claims', 'staff', 'presence', 'clocks']) {
     await refused(as(ANON, `select * from ${t}`), /permission denied/);
   }
   await as(ANON, 'select guts_board()');
   await as(ANON, 'select mystery_board()');
-  await refused(as(ANON, `select claim_sheet('ind','01A','x','x')`), /permission denied/);
-  await refused(as(ANON, `select mystery_act('rescue','01',null,1,'5','x')`), /permission denied/);
+  await refused(as(ANON, `select claim_sheet('ind','01A','x')`), /permission denied/);
+  await refused(as(ANON, `select mystery_act('rescue','01',null,1,'5')`), /permission denied/);
   await refused(as(ANON, `select clock_action('guts','start')`), /permission denied/);
   await refused(as(ANON, `select clear_results()`), /permission denied/);
 });
@@ -122,8 +131,9 @@ await check('a stranger with an account sees nothing and writes nothing', async 
   assert.equal((await asRows(STRANGER, 'select * from answer_key')).length, 0);
   assert.equal((await asRows(STRANGER, 'select * from settings')).length, 0);
   await refused(as(STRANGER, `insert into sheets (id, team, answers) values ('01A','01','{1}')`), /row-level security/);
-  await refused(as(STRANGER, `select mystery_act('rescue','01',null,1,'5','x')`), /Sign in/);
-  await refused(as(STRANGER, `select claim_sheet('ind','01A','x','x')`), /row-level security/);
+  await refused(as(STRANGER, `select mystery_act('rescue','01',null,1,'5')`), /Sign in/);
+  await refused(as(STRANGER, `select claim_sheet('ind','01A','x')`), /row-level security/);
+  await refused(as(STRANGER, `select staff_create('Me', 'me', 'admin', 'password123')`), /Only an admin/);
 });
 await check('admin writes the key, teams, students and settings', async () => {
   await as(ADMIN, `update answer_key set answer = problem::text where round in ('individual','guts')`);
@@ -143,10 +153,13 @@ await check('staff read the key but cannot change it, the roster or settings', a
   await refused(as(STAFF, `select clear_results()`), /Only an admin/);
   await refused(as(STAFF, `insert into mystery_events (kind, elapsed_s) values ('nuke', 0)`), /permission denied/);
 });
-await check('staff enter sheets and guts sets', async () => {
-  await as(STAFF, `insert into sheets (id, team, answers, entered_by) values ('01A','01','{1,2,3}','Priya')`);
-  await as(STAFF, `insert into guts_sets (team, set_no, answers, entered_by) values ('01',1,'{1,2,3,x}','Priya')`);
-  await as(STAFF, `update sheets set answers = '{1,2,3,4}' where id = '01A'`);
+await check('staff enter sheets and guts sets, stamped with their own name', async () => {
+  await as(STAFF, `insert into sheets (id, team, answers, entered_by) values ('01A','01','{1,2,3}','Somebody Else')`);
+  await as(STAFF, `insert into guts_sets (team, set_no, answers) values ('01',1,'{1,2,3,x}')`);
+  assert.equal((await asRows(STAFF, `select entered_by from sheets where id = '01A'`))[0].entered_by, 'Seojin Lee');
+  assert.equal((await asRows(STAFF, `select entered_by from guts_sets where team = '01'`))[0].entered_by, 'Seojin Lee');
+  await as(STAFF2, `update sheets set answers = '{1,2,3,4}' where id = '01A'`);
+  assert.equal((await asRows(STAFF, `select entered_by from sheets where id = '01A'`))[0].entered_by, 'Rylan Zhang', 'the last person to save it');
   await refused(as(STAFF, `insert into sheets (id, team) values ('1A','01')`), /check constraint/);
 });
 
@@ -154,22 +167,23 @@ console.log('locks');
 await check('twenty laptops open one sheet at once: exactly one wins', async () => {
   const clients = await Promise.all(Array.from({ length: 20 }, () => pool.connect()));
   try {
+    const people = [STAFF, STAFF2];
     const results = await Promise.all(clients.map((c, i) =>
-      as(STAFF, `select claim_sheet('ind','02A',$1,$2) as holder`, [`c${i}`, `Grader ${i}`], c).then((r) => r.rows[0].holder)));
+      as(people[i % 2], `select claim_sheet('ind','02A',$1) as holder`, [`tab${i}`], c).then((r) => r.rows[0].holder)));
     const winners = results.filter((h) => h === null);
     assert.equal(winners.length, 1);
     const winner = results.indexOf(null);
-    assert.ok(results.every((h, i) => i === winner || h === `Grader ${winner}`), 'losers are told who has it');
+    assert.ok(results.every((h, i) => i === winner || h === people[winner % 2].name), 'losers are told who has it');
   } finally {
     clients.forEach((c) => c.release());
   }
 });
 await check('the holder renews; an abandoned lock is taken over', async () => {
-  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','me','Me') h`))[0].h, null);
-  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','me','Me') h`))[0].h, null);
-  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','you','You') h`))[0].h, 'Me');
+  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','me') h`))[0].h, null);
+  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','me') h`))[0].h, null);
+  assert.equal((await asRows(STAFF2, `select claim_sheet('ind','03A','you') h`))[0].h, 'Seojin Lee');
   await pool.query(`update claims set claimed_at = now() - interval '5 minutes' where ref = '03A'`);
-  assert.equal((await asRows(STAFF, `select claim_sheet('ind','03A','you','You') h`))[0].h, null);
+  assert.equal((await asRows(STAFF2, `select claim_sheet('ind','03A','you') h`))[0].h, null);
   await as(STAFF, `select release_sheet('ind','03A','me')`);
   assert.equal((await pool.query(`select count(*)::int n from claims where ref='03A'`)).rows[0].n, 1, 'only the holder releases');
   await as(STAFF, `select release_sheet('ind','03A','you')`);
@@ -178,21 +192,21 @@ await check('the holder renews; an abandoned lock is taken over', async () => {
 
 console.log('mystery dive');
 await check('a right answer rescues; a wrong one is refused as a rescue but can be logged', async () => {
-  await refused(as(STAFF, `select mystery_act('rescue','01',null,1,'999','Proctor')`), /does not match the key/);
-  const ev = (await asRows(STAFF, `select mystery_act('rescue','01',null,1,'101','Proctor') e`))[0].e;
+  await refused(as(STAFF, `select mystery_act('rescue','01',null,1,'999')`), /does not match the key/);
+  const ev = (await asRows(STAFF, `select mystery_act('rescue','01',null,1,'101') e`))[0].e;
   assert.equal(ev.kind, 'rescue');
   assert.equal(Number(ev.elapsed_s), 0, 'clock not started yet');
-  await as(STAFF, `select mystery_act('wrong','02',null,1,'7','Proctor')`);
+  await as(STAFF, `select mystery_act('wrong','02',null,1,'7')`);
 });
 await check('a problem is cashed in once per team', async () => {
-  await refused(as(STAFF, `select mystery_act('sabotage','01','02',1,'101','Proctor')`), /already used problem 1/);
-  await as(STAFF, `select mystery_act('sabotage','02','01',1,'101','Proctor')`); // a different team may
+  await refused(as(STAFF, `select mystery_act('sabotage','01','02',1,'101')`), /already used problem 1/);
+  await as(STAFF, `select mystery_act('sabotage','02','01',1,'101')`); // a different team may
 });
 await check('twenty proctors submit the same team and problem at once: exactly one counts', async () => {
   const clients = await Promise.all(Array.from({ length: 20 }, () => pool.connect()));
   try {
     const results = await Promise.allSettled(clients.map((c) =>
-      as(STAFF, `select mystery_act('rescue','03',null,5,'105','P')`, [], c)));
+      as(STAFF, `select mystery_act('rescue','03',null,5,'105')`, [], c)));
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
     assert.ok(results.filter((r) => r.status === 'rejected').every((r) => /already used/.test(r.reason.message)));
   } finally {
@@ -200,24 +214,24 @@ await check('twenty proctors submit the same team and problem at once: exactly o
   }
 });
 await check('validation: teams on the list, no self-sabotage, problem range', async () => {
-  await refused(as(STAFF, `select mystery_act('rescue','77',null,2,'102','P')`), /not on the team list/);
-  await refused(as(STAFF, `select mystery_act('sabotage','01','01',2,'102','P')`), /cannot sabotage itself/);
-  await refused(as(STAFF, `select mystery_act('sabotage','01','77',2,'102','P')`), /not on the team list/);
-  await refused(as(STAFF, `select mystery_act('rescue','01',null,31,'x','P')`), /1 to 30/);
-  await refused(as(STAFF, `select mystery_act('nuke',null,'02',null,null,'P')`), /Only an admin/);
-  await as(ADMIN, `select mystery_act('nuke',null,'02',null,null,'Thomas')`);
-  await as(ADMIN, `select mystery_act('salvage',null,'02',null,null,'Thomas')`);
+  await refused(as(STAFF, `select mystery_act('rescue','77',null,2,'102')`), /not on the team list/);
+  await refused(as(STAFF, `select mystery_act('sabotage','01','01',2,'102')`), /cannot sabotage itself/);
+  await refused(as(STAFF, `select mystery_act('sabotage','01','77',2,'102')`), /not on the team list/);
+  await refused(as(STAFF, `select mystery_act('rescue','01',null,31,'x')`), /1 to 30/);
+  await refused(as(STAFF, `select mystery_act('nuke',null,'02',null,null)`), /Only an admin/);
+  await as(ADMIN, `select mystery_act('nuke',null,'02',null,null)`);
+  await as(ADMIN, `select mystery_act('salvage',null,'02',null,null)`);
 });
 await check('the server stamps round-clock time, which stops when paused', async () => {
   await as(ADMIN, `select clock_action('mystery','start')`);
   await sleep(1200);
-  const e1 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,1,'101','P') e`))[0].e.elapsed_s);
+  const e1 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,1,'101') e`))[0].e.elapsed_s);
   assert.ok(e1 >= 1 && e1 < 3, `elapsed ${e1}`);
   await as(ADMIN, `select clock_action('mystery','pause')`);
   await sleep(600);
-  const e2 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,2,'102','P') e`))[0].e.elapsed_s);
+  const e2 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,2,'102') e`))[0].e.elapsed_s);
   await sleep(600);
-  const e3 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,3,'103','P') e`))[0].e.elapsed_s);
+  const e3 = Number((await asRows(STAFF, `select mystery_act('rescue','04',null,3,'103') e`))[0].e.elapsed_s);
   assert.equal(e2, e3, 'paused clock does not move');
   await as(ADMIN, `select clock_action('mystery','add', 60)`);
   const c = (await asRows(STAFF, `select * from clocks where round='mystery'`))[0];
@@ -225,13 +239,14 @@ await check('the server stamps round-clock time, which stops when paused', async
   assert.ok(Number(c.elapsed_before) >= e2 - 0.01, 'and never winds elapsed time back');
 });
 await check('undo: own recent action yes, someone else\'s no, admin anything', async () => {
-  const mine = (await asRows(STAFF, `select mystery_act('rescue','05',null,9,'109','Ann') e`))[0].e;
-  await refused(as(STAFF, `select mystery_undo($1, true, 'Bob')`, [mine.id]), /Ask an admin/);
-  await as(STAFF, `select mystery_undo($1, true, 'ann')`, [mine.id]);
-  await refused(as(STAFF, `select mystery_undo($1, false, 'Ann')`, [mine.id]), /Only an admin can restore/);
+  const mine = (await asRows(STAFF, `select mystery_act('rescue','05',null,9,'109') e`))[0].e;
+  assert.equal(mine.entered_by, 'Seojin Lee');
+  await refused(as(STAFF2, `select mystery_undo($1, true)`, [mine.id]), /Ask an admin/);
+  await as(STAFF, `select mystery_undo($1, true)`, [mine.id]);
+  await refused(as(STAFF, `select mystery_undo($1, false)`, [mine.id]), /Only an admin can restore/);
   // While undone the problem is free again; once reused, it cannot be restored.
-  await as(STAFF, `select mystery_act('rescue','05',null,9,'109','Ann')`);
-  await refused(as(ADMIN, `select mystery_undo($1, false, 'Thomas')`, [mine.id]), /has since used problem 9/);
+  await as(STAFF, `select mystery_act('rescue','05',null,9,'109')`);
+  await refused(as(ADMIN, `select mystery_undo($1, false)`, [mine.id]), /has since used problem 9/);
 });
 await check('the public Mystery board carries no answers and no wrong attempts', async () => {
   const b = (await asRows(ANON, 'select mystery_board() b'))[0].b;
@@ -304,6 +319,56 @@ await check('twenty guts saves and board reads at once: no deadlock, nothing los
   assert.equal((await pool.query('select count(*)::int n from guts_sets')).rows[0].n, 10);
 });
 
+console.log('accounts');
+await check('graders cannot add or change accounts', async () => {
+  await refused(as(STAFF, `select staff_create('Parent One', 'parent.one', 'volunteer', 'longpassword1')`), /Only an admin/);
+  await refused(as(STAFF, `select staff_update($1, 'X', 'x', 'admin', true)`, [STAFF.sub]), /Only an admin/);
+  await refused(as(STAFF, `select staff_set_password($1, 'longpassword1')`, [STAFF.sub]), /Only an admin/);
+  await refused(as(STAFF, `insert into staff (id, login, name, role) values (gen_random_uuid(), 'sneaky', 'Sneaky', 'admin')`), /permission denied/);
+});
+let parent;
+await check('an admin adds a parent volunteer, with a hashed password', async () => {
+  parent = (await asRows(ADMIN, `select staff_create(' Parent One ', 'parent.one', 'volunteer', 'correct-horse-1') id`))[0].id;
+  const u = (await pool.query(`select email, encrypted_password = crypt('correct-horse-1', encrypted_password) ok from auth.users where id = $1`, [parent])).rows[0];
+  assert.deepEqual(u, { email: 'parent.one@sfmo.local', ok: true });
+  const st = (await asRows(STAFF, `select name, role, active from staff where id = $1`, [parent]))[0];
+  assert.deepEqual(st, { name: 'Parent One', role: 'volunteer', active: true });
+  assert.equal((await pool.query(`select count(*)::int n from auth.identities where user_id = $1`, [parent])).rows[0].n, 1);
+  await refused(as(ADMIN, `select staff_create('Parent One', 'parent.one', 'volunteer', 'another-pass-2')`), /already an account/);
+  await refused(as(ADMIN, `select staff_create('P', 'Bad Login', 'volunteer', 'another-pass-2')`), /cannot be used to sign in/);
+  await refused(as(ADMIN, `select staff_create('P', 'p.two', 'volunteer', 'short')`), /at least 10/);
+  const vol = { role: 'authenticated', sub: parent };
+  await as(vol, `insert into sheets (id, team, answers) values ('04B','04','{1}')`);
+  assert.equal((await asRows(vol, `select entered_by from sheets where id = '04B'`))[0].entered_by, 'Parent One');
+});
+await check('an admin renames, resets and turns off accounts; the change bites at once', async () => {
+  await as(ADMIN, `select staff_update($1, 'Parent Uno', 'parent.uno', 'volunteer', true)`, [parent]);
+  assert.equal((await pool.query(`select email from auth.users where id = $1`, [parent])).rows[0].email, 'parent.uno@sfmo.local');
+  await pool.query(`insert into auth.sessions (user_id) values ($1)`, [parent]);
+  await as(ADMIN, `select staff_set_password($1, 'new-password-9')`, [parent]);
+  assert.equal((await pool.query(`select encrypted_password = crypt('new-password-9', encrypted_password) ok from auth.users where id = $1`, [parent])).rows[0].ok, true);
+  assert.equal((await pool.query(`select count(*)::int n from auth.sessions where user_id = $1`, [parent])).rows[0].n, 0, 'signed out everywhere');
+  await as(ADMIN, `select staff_update($1, 'Parent Uno', 'parent.uno', 'volunteer', false)`, [parent]);
+  const vol = { role: 'authenticated', sub: parent };
+  assert.equal((await asRows(vol, `select * from sheets`)).length, 0, 'a turned-off account sees nothing');
+  await refused(as(vol, `insert into sheets (id, team) values ('04C','04')`), /row-level security/);
+});
+await check('an admin cannot lock themselves out', async () => {
+  await refused(as(ADMIN, `select staff_update($1, 'Thomas Ni', 'thomas.ni', 'grader', true)`, [ADMIN.sub]), /your own account/);
+  await refused(as(ADMIN, `select staff_update($1, 'Thomas Ni', 'thomas.ni', 'admin', false)`, [ADMIN.sub]), /your own account/);
+  await refused(as(ADMIN, `select staff_delete($1)`, [ADMIN.sub]), /your own account/);
+});
+await check('removing an account keeps everything they entered', async () => {
+  await as(ADMIN, `select staff_delete($1)`, [parent]);
+  assert.equal((await pool.query(`select count(*)::int n from auth.users where id = $1`, [parent])).rows[0].n, 0);
+  assert.equal((await asRows(STAFF, `select entered_by from sheets where id = '04B'`))[0].entered_by, 'Parent One');
+});
+await check('presence: each person writes only their own row', async () => {
+  await as(STAFF, `insert into presence (id) values ($1) on conflict (id) do update set last_seen = now()`, [STAFF.sub]);
+  await refused(as(STAFF, `insert into presence (id) values ($1)`, [STAFF2.sub]), /row-level security/);
+  assert.equal((await asRows(ADMIN, `select * from presence`)).length, 1);
+});
+
 console.log('housekeeping');
 await check('clear_results keeps the key, teams and settings', async () => {
   await as(ADMIN, 'select clear_results()');
@@ -313,6 +378,7 @@ await check('clear_results keeps the key, teams and settings', async () => {
   assert.equal(await n('mystery_events'), 0);
   assert.equal(await n('teams'), 6);
   assert.equal(await n('students'), 2);
+  assert.equal(await n('staff'), 3, 'accounts are not results');
   assert.equal((await pool.query(`select count(*)::int n from answer_key where answer is not null`)).rows[0].n, 74);
 });
 

@@ -7,16 +7,15 @@
 
 // Bump on every deploy, together with data-app-version in the three HTML
 // files and every ?v= import. A unit test checks they all agree.
-export const APP_VERSION = '2027.01.03.1';
+export const APP_VERSION = '2026.12.21.1';
 
 export const CONFIG = {
   SUPABASE_URL: 'https://auyqatsqxhfdxlsmmiev.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_cytiL7dRwFp-5-Uz2KF-Hw_a3GLR2Wd',
 
-  // Two shared accounts. Graders use the staff password; directors use the
-  // admin one. Which account signs in is decided by the password typed.
-  STAFF_EMAIL: 'staff@sfmo.local',
-  ADMIN_EMAIL: 'admin@sfmo.local',
+  // Everyone signs in as themselves: "Thomas Ni" signs in to the account
+  // thomas.ni@sfmo.local. Admins add and edit accounts in the portal.
+  LOGIN_DOMAIN: 'sfmo.local',
 
   CONTEST_NAME: 'SFMO 2027',
 

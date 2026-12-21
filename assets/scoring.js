@@ -668,6 +668,20 @@ export function parseRoster(text) {
   };
 }
 
+/**
+ * The sign-in name for a person: "Thomas Ni" -> "thomas.ni". Accents are
+ * dropped and anything that is not a letter or digit becomes a dot, so the
+ * name can be typed however the person likes to write it.
+ */
+export function loginFor(name) {
+  return String(name ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+}
+
 /** Names typed at sign-in are remembered per laptop; this keeps the list tidy. */
 export function rememberName(list, name, max = 8) {
   const n = String(name || '').trim().replace(/\s+/g, ' ');

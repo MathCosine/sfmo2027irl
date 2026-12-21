@@ -7,7 +7,7 @@ import {
   gutsProblemNumber, gutsMaxPoints, gradeGutsSet, gutsStandings,
   clockElapsed, clockRemaining, clockPhase, formatClock, gutsShouldFreeze,
   mysteryReplay, mysteryStandings, mysteryCheck, combinedStandings,
-  parseCsv, toCsv, parseRoster, rememberName, withDefaults, DEFAULT_SETTINGS,
+  parseCsv, toCsv, parseRoster, rememberName, loginFor, withDefaults, DEFAULT_SETTINGS,
 } from '../assets/scoring.js';
 
 import { NORM_CASES } from './cases.mjs';
@@ -313,6 +313,15 @@ test('roster: simple lines', () => {
   assert.deepEqual(r.students, [{ id: '07A', team: '07', name: 'Ada Lovelace' }, { id: '08B', team: '08', name: 'Bo' }]);
   assert.deepEqual(r.teams, [{ team: '07', name: 'Kelp Forest' }, { team: '08', name: '' }]);
   assert.equal(r.skipped.length, 1);
+});
+
+test('loginFor: the sign-in name, however it is typed', () => {
+  assert.equal(loginFor('Thomas Ni'), 'thomas.ni');
+  assert.equal(loginFor('  thomas   NI '), 'thomas.ni');
+  assert.equal(loginFor('Zi-Jie (Thomas) Ni'), 'zi.jie.thomas.ni');
+  assert.equal(loginFor('José Núñez'), 'jose.nunez');
+  assert.equal(loginFor("Mary-Kate O'Brien"), 'mary.kate.o.brien');
+  assert.equal(loginFor('!!!'), '');
 });
 
 test('rememberName keeps a short, de-duplicated list, newest first', () => {

@@ -18,8 +18,6 @@ create extension if not exists pgcrypto;
 create table if not exists settings (
   id                  smallint primary key default 1 check (id = 1),
   contest_name        text     not null default 'SFMO 2027',
-  staff_email         text     not null default 'staff@sfmo.local',
-  admin_email         text     not null default 'admin@sfmo.local',
   individual_problems smallint not null default 20,
   guts_sets           smallint not null default 6,
   guts_per_set        smallint not null default 4,
@@ -42,6 +40,9 @@ create table if not exists settings (
   updated_at          timestamptz not null default now()
 );
 insert into settings (id) values (1) on conflict (id) do nothing;
+-- Earlier drafts signed in with two shared accounts.
+alter table settings drop column if exists staff_email;
+alter table settings drop column if exists admin_email;
 
 -- -----------------------------------------------------------------------------
 -- Round clocks. Elapsed time is the truth and only moves forward:
@@ -119,10 +120,12 @@ create table if not exists mystery_events (
   answer     text,
   elapsed_s  numeric(8, 2) not null,  -- round-clock second, stamped by the server
   entered_by text not null default '',
+  by_id      uuid,
   created_at timestamptz not null default now(),
   undone     boolean not null default false,
   undone_by  text not null default ''
 );
+alter table mystery_events add column if not exists by_id uuid;
 
 -- -----------------------------------------------------------------------------
 -- Coordination: sheet locks and who is signed in.
@@ -132,14 +135,33 @@ create table if not exists claims (
   ref        text not null,   -- '07A' | '07:3'
   client_id  text not null,
   holder     text not null,
+  holder_id  uuid,
   claimed_at timestamptz not null default now(),
   primary key (scope, ref)
 );
+alter table claims add column if not exists holder_id uuid;
 
-create table if not exists graders (
-  client_id text primary key,
-  name      text not null,
-  admin     boolean not null default false,
+-- -----------------------------------------------------------------------------
+-- Accounts. Everyone signs in as themselves: the sign-in account lives in
+-- Supabase Auth (email <login>@sfmo.local), and this table says who they are
+-- and what they may do. Only admins change it, through the functions below.
+--   admin      the answer key, roster, settings, clocks, accounts, NUKE/salvage
+--   grader     entering papers, guts sets and Mystery Dive actions
+--   volunteer  the same as grader (parent volunteers, listed separately)
+-- -----------------------------------------------------------------------------
+create table if not exists staff (
+  id         uuid primary key,
+  login      text not null unique check (login ~ '^[a-z0-9]+(\.[a-z0-9]+)*$'),
+  name       text not null,
+  role       text not null default 'grader' check (role in ('admin', 'grader', 'volunteer')),
+  active     boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Who is signed in right now (the admin's Accounts page shows it).
+drop table if exists graders;
+create table if not exists presence (
+  id        uuid primary key,
   last_seen timestamptz not null default now()
 );
 
@@ -161,26 +183,49 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Who is who. Only the two shared accounts count as staff: an account anybody
--- else creates (if sign-up were left on) is signed in but sees nothing.
+-- Who is who. Only an active row in `staff` counts: an account anybody else
+-- creates (if sign-up were left on) is signed in but sees nothing.
 -- -----------------------------------------------------------------------------
-create or replace function jwt_email() returns text
-language sql stable as $$
-  select lower(nullif(current_setting('request.jwt.claims', true), '')::json ->> 'email')
-$$;
+drop function if exists jwt_email();
 
-create or replace function is_admin() returns boolean
-language sql stable security definer set search_path = public, pg_temp as $$
-  select exists (select 1 from settings s where s.id = 1 and lower(s.admin_email) = jwt_email())
+create or replace function jwt_uid() returns uuid
+language sql stable as $$
+  select case when s ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s::uuid end
+    from (select nullif(current_setting('request.jwt.claims', true), '')::json ->> 'sub' as s) x
 $$;
 
 create or replace function is_staff() returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
-  select exists (
-    select 1 from settings s
-     where s.id = 1 and jwt_email() in (lower(s.staff_email), lower(s.admin_email))
-  )
+  select exists (select 1 from staff where id = jwt_uid() and active)
 $$;
+
+create or replace function is_admin() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from staff where id = jwt_uid() and active and role = 'admin')
+$$;
+
+create or replace function my_name() returns text
+language sql stable security definer set search_path = public, pg_temp as $$
+  select name from staff where id = jwt_uid() and active
+$$;
+
+-- Sheets and guts sets record who entered them from the account, not from
+-- anything the browser says.
+create or replace function stamp_entered_by() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  new.entered_by := coalesce(my_name(), new.entered_by, '');
+  return new;
+end $$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['sheets', 'guts_sets'] loop
+    execute format('drop trigger if exists %I_stamp on %I', t, t);
+    execute format('create trigger %I_stamp before insert or update on %I for each row execute function stamp_entered_by()', t, t);
+  end loop;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- Answer matching: the same rules as normAnswer() in assets/scoring.js.
@@ -273,16 +318,17 @@ end $$;
 -- One statement, so twenty people opening the same sheet at once get exactly
 -- one winner.
 -- -----------------------------------------------------------------------------
-create or replace function claim_sheet(p_scope text, p_ref text, p_client text, p_holder text, p_ttl int default 120)
+drop function if exists claim_sheet(text, text, text, text, int);
+create or replace function claim_sheet(p_scope text, p_ref text, p_client text, p_ttl int default 120)
 returns text language plpgsql security invoker as $$
 declare
   got text;
   who text;
 begin
-  insert into claims (scope, ref, client_id, holder, claimed_at)
-  values (p_scope, p_ref, p_client, p_holder, now())
+  insert into claims (scope, ref, client_id, holder, holder_id, claimed_at)
+  values (p_scope, p_ref, p_client, coalesce(my_name(), 'someone'), jwt_uid(), now())
   on conflict (scope, ref) do update
-     set client_id = excluded.client_id, holder = excluded.holder, claimed_at = now()
+     set client_id = excluded.client_id, holder = excluded.holder, holder_id = excluded.holder_id, claimed_at = now()
    where claims.client_id = excluded.client_id
       or claims.claimed_at < now() - make_interval(secs => p_ttl)
   returning client_id into got;
@@ -301,8 +347,9 @@ $$;
 -- the answer against the key, and refuses a problem the team already cashed in.
 --   rescue / sabotage / wrong: any staff;  nuke / salvage: admins.
 -- -----------------------------------------------------------------------------
+drop function if exists mystery_act(text, text, text, int, text, text);
 create or replace function mystery_act(
-  p_kind text, p_team text, p_target text, p_problem int, p_answer text, p_by text)
+  p_kind text, p_team text, p_target text, p_problem int, p_answer text)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   c clocks;
@@ -351,21 +398,23 @@ begin
   end if;
 
   select * into c from clocks where round = 'mystery';
-  insert into mystery_events (kind, team, target, problem, answer, elapsed_s, entered_by)
+  insert into mystery_events (kind, team, target, problem, answer, elapsed_s, entered_by, by_id)
   values (p_kind,
           case when p_kind in ('nuke', 'salvage') then null else p_team end,
           case when p_kind in ('sabotage', 'nuke', 'salvage') then p_target else null end,
           case when p_kind in ('nuke', 'salvage') then null else p_problem end,
           case when p_kind in ('nuke', 'salvage') then null else left(p_answer, 100) end,
           round(clock_elapsed(c), 2),
-          left(coalesce(p_by, ''), 60))
+          my_name(),
+          jwt_uid())
   returning * into ev;
   return to_jsonb(ev);
 end $$;
 
 -- Undo (or redo) an action. Staff may undo their own within 10 minutes;
 -- admins may undo or restore anything.
-create or replace function mystery_undo(p_id bigint, p_undone boolean, p_by text)
+drop function if exists mystery_undo(bigint, boolean, text);
+create or replace function mystery_undo(p_id bigint, p_undone boolean)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare ev mystery_events;
 begin
@@ -374,7 +423,7 @@ begin
   if not found then raise exception 'No such action.'; end if;
   if not is_admin() then
     if not p_undone then raise exception 'Only an admin can restore an action.' using errcode = '42501'; end if;
-    if lower(ev.entered_by) <> lower(coalesce(p_by, '')) or ev.created_at < now() - interval '10 minutes' then
+    if ev.by_id is distinct from jwt_uid() or ev.created_at < now() - interval '10 minutes' then
       raise exception 'Ask an admin to undo this one.' using errcode = '42501';
     end if;
   end if;
@@ -383,9 +432,94 @@ begin
           and kind in ('rescue', 'sabotage') and not undone) then
     raise exception 'Team % has since used problem % again.', ev.team, ev.problem using errcode = 'P0001';
   end if;
-  update mystery_events set undone = p_undone, undone_by = left(coalesce(p_by, ''), 60)
+  update mystery_events set undone = p_undone, undone_by = my_name()
    where id = p_id returning * into ev;
   return to_jsonb(ev);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Accounts (admins). The browser makes up each password and shows it to the
+-- admin once; here it is only ever hashed. Admins cannot lock themselves out:
+-- there is always at least one active admin, and nobody demotes, disables or
+-- deletes their own account.
+-- -----------------------------------------------------------------------------
+create or replace function staff_create(p_name text, p_login text, p_role text, p_password text)
+returns uuid language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+  uid uuid := gen_random_uuid();
+  em text := p_login || '@sfmo.local';
+begin
+  if not is_admin() then raise exception 'Only an admin can add accounts.' using errcode = '42501'; end if;
+  if coalesce(btrim(p_name), '') = '' then raise exception 'Give the person a name.' using errcode = 'P0001'; end if;
+  if p_login !~ '^[a-z0-9]+(\.[a-z0-9]+)*$' then raise exception 'That name cannot be used to sign in.' using errcode = 'P0001'; end if;
+  if length(p_password) < 10 then raise exception 'Passwords need at least 10 characters.' using errcode = 'P0001'; end if;
+  if exists (select 1 from staff where login = p_login) or exists (select 1 from auth.users where email = em) then
+    raise exception 'There is already an account for %.', btrim(p_name) using errcode = 'P0001';
+  end if;
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+    confirmation_token, recovery_token, email_change_token_new, email_change,
+    email_change_token_current, phone_change, phone_change_token, reauthentication_token)
+  values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', em,
+    crypt(p_password, gen_salt('bf', 10)), now(),
+    '{"provider":"email","providers":["email"]}', jsonb_build_object('name', btrim(p_name)), now(), now(),
+    '', '', '', '', '', '', '', '');
+  insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), uid, uid::text,
+    jsonb_build_object('sub', uid::text, 'email', em, 'email_verified', true), 'email', now(), now(), now());
+  insert into staff (id, login, name, role) values (uid, p_login, btrim(p_name), p_role);
+  return uid;
+end $$;
+
+create or replace function staff_update(p_id uuid, p_name text, p_login text, p_role text, p_active boolean)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  cur staff;
+  em text := p_login || '@sfmo.local';
+begin
+  if not is_admin() then raise exception 'Only an admin can change accounts.' using errcode = '42501'; end if;
+  select * into cur from staff where id = p_id for update;
+  if not found then raise exception 'No such account.'; end if;
+  if p_id = jwt_uid() and (p_role <> 'admin' or not p_active) then
+    raise exception 'You cannot demote or turn off your own account.' using errcode = 'P0001';
+  end if;
+  if coalesce(btrim(p_name), '') = '' then raise exception 'Give the person a name.' using errcode = 'P0001'; end if;
+  if p_login !~ '^[a-z0-9]+(\.[a-z0-9]+)*$' then raise exception 'That name cannot be used to sign in.' using errcode = 'P0001'; end if;
+  if p_login <> cur.login then
+    if exists (select 1 from staff where login = p_login) or exists (select 1 from auth.users where email = em) then
+      raise exception 'There is already an account for %.', btrim(p_name) using errcode = 'P0001';
+    end if;
+    update auth.users set email = em, updated_at = now() where id = p_id;
+    update auth.identities set identity_data = identity_data || jsonb_build_object('email', em)
+     where user_id = p_id and provider = 'email';
+  end if;
+  update staff set name = btrim(p_name), login = p_login, role = p_role, active = p_active where id = p_id;
+  if not p_active then
+    delete from auth.sessions where user_id = p_id;
+  end if;
+end $$;
+
+create or replace function staff_set_password(p_id uuid, p_password text)
+returns void language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+begin
+  if not is_admin() then raise exception 'Only an admin can reset passwords.' using errcode = '42501'; end if;
+  if length(p_password) < 10 then raise exception 'Passwords need at least 10 characters.' using errcode = 'P0001'; end if;
+  if not exists (select 1 from staff where id = p_id) then raise exception 'No such account.'; end if;
+  update auth.users set encrypted_password = crypt(p_password, gen_salt('bf', 10)), updated_at = now() where id = p_id;
+  -- Signs the person out everywhere; the new password is the way back in.
+  if p_id <> jwt_uid() then delete from auth.sessions where user_id = p_id; end if;
+end $$;
+
+create or replace function staff_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not is_admin() then raise exception 'Only an admin can remove accounts.' using errcode = '42501'; end if;
+  if p_id = jwt_uid() then raise exception 'You cannot remove your own account.' using errcode = 'P0001'; end if;
+  -- Everything they entered stays, with their name on it.
+  delete from staff where id = p_id;
+  delete from presence where id = p_id;
+  delete from claims where holder_id = p_id;
+  delete from auth.users where id = p_id;
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -494,7 +628,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['settings', 'clocks', 'answer_key', 'teams', 'students',
-                           'sheets', 'guts_sets', 'mystery_events', 'claims', 'graders'] loop
+                           'sheets', 'guts_sets', 'mystery_events', 'claims', 'staff', 'presence'] loop
     execute format('revoke all on table %I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on table %I to authenticated', t);
     execute format('alter table %I enable row level security', t);
@@ -504,37 +638,45 @@ begin
     execute format('create policy staff_read on %I for select to authenticated using (is_staff())', t);
   end loop;
   -- What graders write.
-  foreach t in array array['sheets', 'guts_sets', 'claims', 'graders'] loop
+  foreach t in array array['sheets', 'guts_sets', 'claims'] loop
     execute format('create policy staff_write on %I for all to authenticated using (is_staff()) with check (is_staff())', t);
   end loop;
+  -- Each person writes only their own "still here".
+  drop policy if exists own_presence on presence;
+  create policy own_presence on presence for all to authenticated
+    using (is_staff() and id = jwt_uid()) with check (is_staff() and id = jwt_uid());
   -- What only admins write. (Clocks and Mystery Dive go through functions.)
   foreach t in array array['settings', 'answer_key', 'teams', 'students'] loop
     execute format('create policy admin_write on %I for all to authenticated using (is_admin()) with check (is_admin())', t);
   end loop;
 end $$;
 
--- Mystery Dive actions and the clocks are written only by the functions above.
-revoke insert, update, delete on table mystery_events, clocks from authenticated;
+-- Mystery Dive actions, the clocks and accounts are written only by the
+-- functions above.
+revoke insert, update, delete on table mystery_events, clocks, staff from authenticated;
 grant usage on sequence mystery_events_id_seq to authenticated;
 
 do $$
 declare fn text;
 begin
   foreach fn in array array[
-    'jwt_email()', 'is_admin()', 'is_staff()', 'clock_action(text, text, numeric)',
-    'claim_sheet(text, text, text, text, int)', 'release_sheet(text, text, text)',
-    'mystery_act(text, text, text, int, text, text)', 'mystery_undo(bigint, boolean, text)',
-    'clear_results()', 'clock_elapsed(clocks, timestamptz)'
+    'jwt_uid()', 'is_admin()', 'is_staff()', 'my_name()', 'clock_action(text, text, numeric)',
+    'claim_sheet(text, text, text, int)', 'release_sheet(text, text, text)',
+    'mystery_act(text, text, text, int, text)', 'mystery_undo(bigint, boolean)',
+    'clear_results()', 'clock_elapsed(clocks, timestamptz)',
+    'staff_create(text, text, text, text)', 'staff_update(uuid, text, text, text, boolean)',
+    'staff_set_password(uuid, text)', 'staff_delete(uuid)'
   ] loop
     execute format('revoke all on function %s from public, anon', fn);
     execute format('grant execute on function %s to authenticated', fn);
   end loop;
-  -- Only the board function calls this one.
+  -- Only the board function and the triggers call these.
   revoke all on function guts_live_rows() from public, anon, authenticated;
+  revoke all on function stamp_entered_by() from public, anon, authenticated;
   -- Pin every helper's search path (Supabase security advisor, lint 0011).
   foreach fn in array array[
-    'touch_updated_at()', 'jwt_email()', 'norm_answer(text)', 'answer_right(text, text)',
-    'clock_elapsed(clocks, timestamptz)', 'claim_sheet(text, text, text, text, int)',
+    'touch_updated_at()', 'jwt_uid()', 'norm_answer(text)', 'answer_right(text, text)',
+    'clock_elapsed(clocks, timestamptz)', 'claim_sheet(text, text, text, int)',
     'release_sheet(text, text, text)'
   ] loop
     execute format('alter function %s set search_path = public, pg_temp', fn);
@@ -557,7 +699,7 @@ begin
     create publication supabase_realtime;
   end if;
   foreach t in array array['settings', 'clocks', 'answer_key', 'teams', 'students',
-                           'sheets', 'guts_sets', 'mystery_events'] loop
+                           'sheets', 'guts_sets', 'mystery_events', 'staff'] loop
     if not exists (select 1 from pg_publication_tables
                     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table %I', t);

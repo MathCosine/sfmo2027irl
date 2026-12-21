@@ -167,7 +167,7 @@ select.input-sm { width: auto; }
 .entry-head .field { margin-bottom: 0; }
 .entry-head .input-lg { min-height: 4rem; font-size: 1.25rem; }
 /* Figures line up in columns wherever numbers change in place. */
-.tile-n, .tile-big, .rail .meta, .score-line, .team-score, .st-score, .log-t, .table, .effect, .count-input, .bar-label { font-variant-numeric: tabular-nums; }
+.tile-n, .tile-big, .rail .meta, .score-line, .team-score, .st-score, .log-t, .table, .effect, .bar-label { font-variant-numeric: tabular-nums; }
 .field { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.95rem; }
 .field > span:first-child, .label {
   font-family: var(--f-mono); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.09em; color: var(--mute);
@@ -515,8 +515,11 @@ select.input-sm { width: auto; }
 .paste .btn { margin-top: 0.5rem; }
 details[open] > summary ~ * { animation: rise 0.35s var(--ease) both; }
 
-.team-count { display: flex; align-items: flex-end; gap: 0.6rem; flex-wrap: wrap; }
-.team-count .field { margin: 0; }
+.team-nums { min-height: 3.6rem; font-family: var(--f-mono); font-size: 1.05rem; line-height: 1.6; letter-spacing: 0.02em; }
+.nums-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 0.7rem; }
+.nums-note { margin: 0; color: var(--mute); transition: color 0.2s; }
+.nums-note strong { color: var(--ink); }
+.nums-foot .btn { flex: none; }
 .team-list { display: flex; flex-direction: column; gap: 0.6rem; }
 .team-row { border: 1px solid var(--line); border-radius: 14px; padding: 0.7rem 0.85rem; background: #fff; transition: border-color 0.2s; }
 .team-row:focus-within { border-color: var(--line-2); }

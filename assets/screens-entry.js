@@ -315,7 +315,7 @@ export function individualScreen({ store, cfg }) {
     }, id.slice(-1));
     if (!d.students.length) {
       if (!d.teams.length) {
-        fill(todoEl, h('p', { class: 'muted' }, 'No team list yet. An admin sets the number of teams under Admin → Teams.'));
+        fill(todoEl, h('p', { class: 'muted' }, 'No team list yet. An admin adds the team numbers under Admin → Teams.'));
         return;
       }
       // Only team numbers are known: show the letters not entered yet.

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  normTeam, parseStudentId, normAnswer, markAnswer, keyAlternatives, indexKey, keyGaps,
+  normTeam, parseStudentId, parseTeamList, compactTeamList, normAnswer, markAnswer, keyAlternatives, indexKey, keyGaps,
   rankRows, ordinal, gradeSheet, individualStandings, teamIndividualScores,
   gutsProblemNumber, gutsMaxPoints, gradeGutsSet, gutsStandings,
   clockElapsed, clockRemaining, clockPhase, formatClock, gutsShouldFreeze,
@@ -422,4 +422,19 @@ test('every versioned URL agrees with APP_VERSION', async () => {
     }
   }
   assert.ok(seen >= 0);
+});
+
+test('team numbers: mixed lists, runs, and mistakes', () => {
+  assert.deepEqual(parseTeamList('2, 7, 11 15-18; 23\n7'), { teams: ['02', '07', '11', '15', '16', '17', '18', '23'], bad: [] });
+  assert.deepEqual(parseTeamList('15 to 17, #4, 3 \u2013 5').teams, ['03', '04', '05', '15', '16', '17']);
+  assert.deepEqual(parseTeamList('').teams, []);
+  const r = parseTeamList('4, 7A, 0, 9-5, x, 120');
+  assert.deepEqual(r.teams, ['04', '120']);
+  assert.deepEqual(r.bad, ['7A', '0', '9-5', 'x']);
+  assert.deepEqual(parseTeamList('1-999').bad, ['1-999']);
+  assert.equal(compactTeamList(['02', '07', '11', '12', '13', '20', '21']), '02, 07, 11-13, 20, 21');
+  assert.equal(compactTeamList([]), '');
+  // What compactTeamList writes, parseTeamList reads back.
+  const list = ['01', '03', '04', '05', '09', '10', '11', '12', '40'];
+  assert.deepEqual(parseTeamList(compactTeamList(list)).teams, list);
 });

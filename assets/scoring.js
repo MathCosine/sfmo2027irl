@@ -69,6 +69,46 @@ export function teamSort(a, b) {
   return Number(a) - Number(b) || String(a).localeCompare(String(b));
 }
 
+/**
+ * The in-person team numbers, typed or pasted: "2, 7, 11 15-18; 23".
+ * Commas, spaces, semicolons and new lines separate numbers; a dash or "to"
+ * marks a run. Returns { teams: ["02", "07", ...] in number order, bad: [...] }.
+ */
+export function parseTeamList(text, { maxRun = 300 } = {}) {
+  const out = new Set();
+  const bad = [];
+  const src = String(text ?? '').replace(/\s*(?:-|\u2013|\u2014|\bto\b)\s*/gi, '-');
+  for (const tok of src.split(/[\s,;]+/).filter(Boolean)) {
+    const run = /^#?(\d{1,3})-#?(\d{1,3})$/.exec(tok);
+    if (run) {
+      const a = Number(run[1]);
+      const b = Number(run[2]);
+      if (a < 1 || b < a || b - a + 1 > maxRun) bad.push(tok);
+      else for (let i = a; i <= b; i++) out.add(normTeam(String(i)));
+      continue;
+    }
+    const t = normTeam(tok.replace(/^#/, ''));
+    if (t) out.add(t);
+    else bad.push(tok);
+  }
+  return { teams: [...out].sort(teamSort), bad };
+}
+
+/** ["02", "07", "11", "12", "13"] -> "02, 07, 11-13" (runs of three or more). */
+export function compactTeamList(teams) {
+  const nums = [...new Set((teams || []).map(Number))].filter((n) => n >= 1).sort((a, b) => a - b);
+  const pad = (n) => String(n).padStart(2, '0');
+  const parts = [];
+  for (let i = 0; i < nums.length;) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+    if (j - i >= 2) parts.push(`${pad(nums[i])}-${pad(nums[j])}`);
+    else for (let k = i; k <= j; k++) parts.push(pad(nums[k]));
+    i = j + 1;
+  }
+  return parts.join(', ');
+}
+
 // ---------------------------------------------------------------------------
 // Answers
 // ---------------------------------------------------------------------------

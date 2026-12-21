@@ -92,7 +92,8 @@ contest fills it with made-up teams and papers to try things on.
 
 - [ ] Admin → Answer key: enter all three keys. Results → Problem check shows
       which answers people got wrong most often, which catches key typos.
-- [ ] Admin → Teams: set the number of teams, or import the registration CSV.
+- [ ] Admin → Teams: type the in-person team numbers (for example `2, 7, 11, 15-18`),
+      or import the registration CSV, which leaves out online teams.
 - [ ] Admin → Accounts: every grader and volunteer has an account and their password.
 - [ ] Admin → Settings: check the guts points per set, the Mystery Dive numbers
       and the weights.

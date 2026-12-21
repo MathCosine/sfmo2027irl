@@ -3,7 +3,7 @@
 
 import { h, fill, toast, confirmBox, showBox, copyText, makePassword, fmtNum, plural, ago } from './ui.js?v=2026.12.21.1';
 import {
-  keyIsSet, normTeam, parseStudentId, parseRoster, teamSort, gutsProblemNumber, clockElapsed, clockSummary,
+  keyIsSet, normTeam, parseStudentId, parseRoster, parseTeamList, compactTeamList, teamSort, gutsProblemNumber, clockElapsed, clockSummary,
   formatClock, gutsShouldFreeze, loginFor, MEMBER_LETTERS,
 } from './screens-common.js?v=2026.12.21.1';
 import { shake, flashDone, rollText } from './motion.js?v=2026.12.21.1';
@@ -197,64 +197,105 @@ export function teamsScreen({ store }) {
     }
   }
 
-  // ---- number of teams ------------------------------------------------------
-  const countInput = h('input', { class: 'input num-input count-input', type: 'number', min: 1, max: 999, step: 1, inputmode: 'numeric', 'aria-label': 'Number of teams' });
-  const countNote = h('p', { class: 'muted small' });
-  const countBtn = h('button', { class: 'btn btn-primary', type: 'button', onClick: () => setCount() }, 'Set');
-  countInput.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), setCount()));
-  const pad = (n) => String(n).padStart(2, '0');
+  // ---- team numbers -------------------------------------------------------------
+  // The in-person team numbers skip around (online teams share the numbering),
+  // so the admin types the actual numbers: "2, 7, 11, 15-18".
+  const numsInput = h('textarea', {
+    class: 'input team-nums', rows: 2, spellcheck: 'false', autocomplete: 'off',
+    placeholder: '2, 7, 11, 15-18, 23', 'aria-label': 'Team numbers',
+  });
+  const numsNote = h('p', { class: 'nums-note small' });
+  const numsBtn = h('button', { class: 'btn btn-primary', type: 'button', onClick: () => saveNumbers() }, 'Save list');
+  let numsEdited = false;
+  numsInput.addEventListener('input', () => {
+    numsEdited = true;
+    previewNumbers();
+  });
+  numsInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      saveNumbers();
+    }
+  });
 
-  function renderCount() {
+  const hasWork = (d, t) => d.sheets.some((x) => x.team === t) || d.gutsSets.some((x) => x.team === t) ||
+    d.events.some((x) => !x.undone && (x.team === t || x.target === t));
+
+  function planNumbers() {
     const d = store.data;
-    const nums = d.teams.map((t) => Number(t.team)).sort((a, b) => a - b);
-    const n = nums.length;
-    const contiguous = n && nums[n - 1] === n;
-    if (document.activeElement !== countInput) countInput.value = n ? String(contiguous ? n : nums[n - 1]) : '';
-    fill(countNote, !n
-      ? 'No teams yet. Type how many teams are coming and the list fills with 01, 02, 03 and so on. Graders can then enter any student in those teams, like 07A.'
-      : contiguous ? `The list has teams 01 to ${pad(n)}. Change the number to add or take off teams at the end.`
-        : `The list has ${plural(n, 'team')}, numbered up to ${pad(nums[n - 1])}. Setting a number fills in the gaps.`);
+    const { teams, bad } = parseTeamList(numsInput.value);
+    const want = new Set(teams);
+    const have = new Set(d.teams.map((t) => t.team));
+    const add = teams.filter((t) => !have.has(t));
+    const extra = d.teams.map((t) => t.team).filter((t) => !want.has(t)).sort(teamSort);
+    const drop = extra.filter((t) => !hasWork(d, t));
+    const keep = extra.filter((t) => hasWork(d, t));
+    return { teams, bad, add, drop, keep };
   }
 
-  async function setCount() {
-    const n = Number(countInput.value);
-    if (!Number.isInteger(n) || n < 1 || n > 999) {
-      shake(countInput);
-      return toast('Type a whole number from 1 to 999.', 'error');
+  function previewNumbers() {
+    const p = planNumbers();
+    const changes = p.add.length + p.drop.length;
+    numsBtn.disabled = !changes || p.bad.length > 0 || !p.teams.length;
+    const bits = [];
+    if (p.bad.length) {
+      bits.push(h('span', { class: 'text-danger' },
+        `Not team numbers: ${p.bad.slice(0, 6).join(', ')}${p.bad.length > 6 ? '…' : ''}. `));
     }
+    if (!p.teams.length) {
+      bits.push(store.data.teams.length
+        ? 'Type at least one number. To empty the list, use "Start the list over" at the bottom.'
+        : 'Separate the numbers with commas or spaces. Use a dash for a run of numbers, like 15-18.');
+    } else if (!changes) {
+      bits.push(`The list has these ${plural(store.data.teams.length, 'team')}.`);
+    } else {
+      bits.push(h('strong', null, plural(p.teams.length + p.keep.length, 'team')),
+        p.add.length ? ` · ${p.add.length} to add` : '',
+        p.drop.length ? ` · ${p.drop.length} to take off (${compactTeamList(p.drop)})` : '',
+        p.keep.length ? ` · keeps ${compactTeamList(p.keep)}, which ${p.keep.length === 1 ? 'has' : 'have'} papers entered` : '');
+    }
+    fill(numsNote, ...bits);
+  }
+
+  function renderNumbers() {
+    if (!numsEdited && document.activeElement !== numsInput) {
+      numsInput.value = compactTeamList(store.data.teams.map((t) => t.team));
+    }
+    previewNumbers();
+  }
+
+  async function saveNumbers() {
+    const p = planNumbers();
+    if (p.bad.length) {
+      shake(numsInput);
+      return toast(`Fix these first: ${p.bad.slice(0, 6).join(', ')}. Team numbers are 1 to 999.`, 'error');
+    }
+    if (!p.teams.length) return;
+    if (!p.add.length && !p.drop.length) return toast('The list already has these teams.', 'info');
     const d = store.data;
-    const have = new Set(d.teams.map((t) => t.team));
-    const add = [];
-    for (let i = 1; i <= n; i++) if (!have.has(pad(i))) add.push(pad(i));
-    const above = d.teams.filter((t) => Number(t.team) > n).sort((a, b) => teamSort(a.team, b.team));
-    const hasWork = (t) => d.sheets.some((x) => x.team === t) || d.gutsSets.some((x) => x.team === t) ||
-      d.events.some((x) => !x.undone && (x.team === t || x.target === t));
-    const drop = above.filter((t) => !hasWork(t.team));
-    const keep = above.filter((t) => hasWork(t.team));
-    if (!add.length && !drop.length) {
-      toast(keep.length ? `Nothing to change. Teams ${keep.map((t) => t.team).join(', ')} stay because they have work entered.` : `The list already has teams 01 to ${pad(n)}.`, 'info');
-      return;
-    }
-    const range = (list) => (list.length > 6 ? `${list[0]} to ${list[list.length - 1]}` : list.join(', '));
-    const dropStudents = d.students.filter((x) => drop.some((t) => t.team === x.team)).length;
+    const dropStudents = d.students.filter((x) => p.drop.includes(x.team)).length;
     const lines = [
-      add.length ? `Adds ${plural(add.length, 'team')}: ${range(add)}.` : null,
-      drop.length ? `Takes off ${plural(drop.length, 'team')} above ${pad(n)} with nothing entered: ${range(drop.map((t) => t.team))}${dropStudents ? `, with ${plural(dropStudents, 'student')} listed under them` : ''}.` : null,
-      keep.length ? `Keeps ${range(keep.map((t) => t.team))}, which ${keep.length === 1 ? 'has' : 'have'} work entered.` : null,
+      p.add.length ? `Adds ${plural(p.add.length, 'team')}: ${compactTeamList(p.add)}.` : null,
+      p.drop.length ? `Takes off ${plural(p.drop.length, 'team')} that ${p.drop.length === 1 ? 'is' : 'are'} not in the box and ${p.drop.length === 1 ? 'has' : 'have'} nothing entered: ${compactTeamList(p.drop)}${dropStudents ? `, with ${plural(dropStudents, 'student name')} under them` : ''}.` : null,
+      p.keep.length ? `Keeps ${compactTeamList(p.keep)}, which ${p.keep.length === 1 ? 'has' : 'have'} papers entered.` : null,
+      'Team names already typed in stay.',
     ].filter(Boolean);
-    const ok = await confirmBox({ title: `Set the list to ${plural(n, 'team')}?`, body: lines.join(' '), ok: `Set to ${n}`, danger: drop.length > 0 });
+    const ok = await confirmBox({
+      title: `Save the list of ${plural(p.teams.length + p.keep.length, 'team')}?`,
+      body: lines.join(' '), ok: 'Save list', danger: p.drop.length > 0,
+    });
     if (!ok) return;
-    countBtn.disabled = true;
+    numsBtn.disabled = true;
     try {
-      if (add.length) await store.upsertTeams(add.map((team) => ({ team, name: '' })));
-      for (const t of drop) await store.deleteTeam(t.team);
-      flashDone(countBtn, 'Done');
+      if (p.add.length) await store.upsertTeams(p.add.map((team) => ({ team, name: '' })));
+      for (const t of p.drop) await store.deleteTeam(t);
+      numsEdited = false;
+      flashDone(numsBtn, 'Saved');
       toast(`The list has ${plural(store.data.teams.length, 'team')}.`);
     } catch (e) {
       toast(`Stopped part way. ${e.message}`, 'error');
     } finally {
-      countBtn.disabled = false;
-      renderCount();
+      renderNumbers();
     }
   }
 
@@ -392,7 +433,7 @@ export function teamsScreen({ store }) {
       (byTeam.get(t.team) || []).some((s) => s.id.toLowerCase().includes(filter) || s.name.toLowerCase().includes(filter)));
     const orphans = d.students.filter((s) => !d.teams.some((t) => t.team === s.team));
     fill(listEl,
-      teams.length ? teams.map((t) => teamRow(t, byTeam.get(t.team) || [])) : h('p', { class: 'muted' }, d.teams.length ? 'No match.' : 'No teams yet. Set the number of teams above, or import the roster.'),
+      teams.length ? teams.map((t) => teamRow(t, byTeam.get(t.team) || [])) : h('p', { class: 'muted' }, d.teams.length ? 'No match.' : 'No teams yet. Type the team numbers above, or import the roster.'),
       orphans.length ? h('div', { class: 'note note-warn' }, `Students whose team is not on the list: ${orphans.map((s) => s.id).join(', ')}. Add the team to see them.`) : null);
   }
 
@@ -413,10 +454,11 @@ export function teamsScreen({ store }) {
   };
 
   const el = h('div', { class: 'admin-teams' },
-    h('section', { class: 'card team-count' },
-      h('h2', null, 'Number of teams'),
-      h('div', { class: 'row gap wrap' }, h('label', { class: 'inline-num' }, countInput, h('span', { class: 'muted' }, 'teams')), countBtn),
-      countNote),
+    h('section', { class: 'card team-numbers' },
+      h('h2', null, 'Team numbers'),
+      h('p', { class: 'muted' }, 'Type the in-person team numbers. Only these teams show on the boards and in the results, and graders can only enter papers for them.'),
+      numsInput,
+      h('div', { class: 'nums-foot' }, numsNote, numsBtn)),
     h('section', { class: 'card' },
       h('h2', null, 'Import names'),
       h('p', { class: 'muted' }, 'Use the Staff CSV export from the registration site. Online teams and cancelled teams are left out automatically. Importing again updates names and adds new people; it never removes anyone.'),
@@ -436,12 +478,12 @@ export function teamsScreen({ store }) {
         h('button', { class: 'btn btn-danger', type: 'button', onClick: clearRoster }, 'Remove every team and student'))));
 
   renderList();
-  renderCount();
+  renderNumbers();
   return {
     el,
     dirty: () => (preview ? 'The import preview has not been added to the list.' : null),
     update(table) {
-      if (['teams', '*'].includes(table)) renderCount();
+      if (['teams', 'sheets', 'guts_sets', 'mystery_events', '*'].includes(table)) renderNumbers();
       if (['teams', 'students', '*'].includes(table)) {
         // Do not redraw under someone's cursor.
         if (listEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') {

@@ -406,7 +406,7 @@ function homeScreen({ store: st, me, demoSuffix: ds }) {
       ['Mystery Dive', keyGaps(key.mystery, s.md_problems)],
     ].filter(([, g]) => g.length);
     const warns = [];
-    if (me.admin && !d.teams.length) warns.push(['No teams yet. ', h('a', { href: '#/admin/teams' }, 'Set the number of teams or import the roster')]);
+    if (me.admin && !d.teams.length) warns.push(['No teams yet. ', h('a', { href: '#/admin/teams' }, 'Add the team numbers or import the roster')]);
     if (me.admin && gaps.length) warns.push(['Answer key not finished: ', gaps.map(([r, g]) => `${r} ${g.length} missing`).join(' · '), '. ', h('a', { href: '#/admin/key' }, 'Fill it in')]);
     const sig = JSON.stringify(warns.map((w) => w.filter((x) => typeof x === 'string')));
     if (warnEl.dataset.sig !== sig) {

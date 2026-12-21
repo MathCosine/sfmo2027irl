@@ -104,27 +104,40 @@ await check('sign in and every page draws', async (page) => {
   }
 });
 
-await check('number of teams fills and trims the list', async (page) => {
-  await signIn(page);
+async function setTeamNumbers(page, text) {
   await go(page, 'admin/teams');
-  await page.fill('.count-input', '5');
-  await page.click('.team-count button');
+  await page.fill('.team-nums', text);
+  await page.click('.team-numbers .btn-primary');
   await confirm(page);
+}
+const teamNums = (page) => page.$$eval('.team-num', (els) => els.map((e) => e.textContent).join(','));
+
+await check('team numbers: a mixed list, trimmed later, teams with papers kept', async (page) => {
+  await signIn(page);
+  await setTeamNumbers(page, '2, 7, 11-13');
   await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 5);
-  const nums = await page.$$eval('.team-num', (els) => els.map((e) => e.textContent));
-  expect(nums.join(',') === '01,02,03,04,05', `teams were ${nums}`);
-  await page.fill('.count-input', '3');
-  await page.click('.team-count button');
-  await confirm(page);
+  expect((await teamNums(page)) === '02,07,11,12,13', `teams were ${await teamNums(page)}`);
+  expect((await page.inputValue('.team-nums')) === '02, 07, 11-13', 'the box should show the saved list');
+
+  // A typo is caught before anything is saved.
+  await page.fill('.team-nums', '2, 7A');
+  await page.waitForSelector('.nums-note .text-danger:has-text("7A")');
+  expect(await page.isDisabled('.team-numbers .btn-primary'), 'Save list should be off with a typo');
+
+  // Team 11 has a paper in, so it stays when the box leaves it out.
+  await go(page, 'individual');
+  await page.fill('#ind-id', '11A');
+  await page.fill('.ans-input >> nth=0', '3');
+  await page.click('text=Save sheet');
+  await toastText(page, /Saved 11A/);
+  await setTeamNumbers(page, '2 7');
   await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
+  expect((await teamNums(page)) === '02,07,11', `teams were ${await teamNums(page)}`);
 });
 
 await check('individual: any student on a listed team, a prompt for one not on the list', async (page) => {
   await signIn(page);
-  await go(page, 'admin/teams');
-  await page.fill('.count-input', '3');
-  await page.click('.team-count button');
-  await confirm(page);
+  await setTeamNumbers(page, '1-3');
   await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
 
   // Only team numbers: no prompt.

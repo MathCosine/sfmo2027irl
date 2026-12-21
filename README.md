@@ -64,11 +64,13 @@ Accounts page.
 
 ## Publishing on GitHub Pages
 
-1. Merge this branch into `main`.
-2. In the repository, open **Settings → Pages**.
-3. Under "Build and deployment", choose **Deploy from a branch**, then `main` and `/ (root)`.
-4. The site appears at `https://<owner>.github.io/<repo>/`. The boards are
-   `…/guts.html` and `…/mystery.html`.
+1. In the repository on GitHub, open **Settings → Pages**.
+2. Under "Build and deployment", set **Source** to **Deploy from a branch**.
+3. Pick the branch that holds this site and the **/ (root)** folder, then **Save**.
+4. After a minute or two the site is at `https://mathcosine.github.io/sfmo2027irl/`.
+   The boards are `…/guts.html` and `…/mystery.html`.
+
+Every later push to that branch goes live by itself within a few minutes.
 
 After changing any file, raise `APP_VERSION` in `assets/config.js`. Then
 change every `?v=` in the HTML and JS files to the new value

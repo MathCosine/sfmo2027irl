@@ -1,0 +1,676 @@
+// Pure logic: IDs, answer matching, every round's scoring, rankings, the
+// roster import and CSV. No DOM, no network: everything here is unit tested,
+// because a mistake here silently produces a wrong winner.
+
+// ---------------------------------------------------------------------------
+// Defaults (the database seeds the same values; Admin -> Settings edits them)
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  contest_name: 'SFMO 2027',
+  individual_problems: 20,
+  guts_sets: 6,
+  guts_per_set: 4,
+  // Points for one correct answer in each guts set, set 1 first.
+  guts_points: [1, 2, 3, 4, 5, 6],
+  freeze_minutes: 10,
+  freeze_mode: 'auto', // 'auto' | 'frozen' | 'live'
+  md_problems: 30,
+  md_start: 200,
+  md_decay: 0.01, // points lost per second while the round clock runs
+  md_rescue: 20,
+  md_sabotage: 10,
+  md_nuke: 100,
+  md_salvage: 10,
+  w_individual: 3,
+  w_guts: 1,
+  w_mystery: 1,
+  best_of: 3,
+});
+
+export function withDefaults(settings) {
+  const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  for (const k of Object.keys(DEFAULT_SETTINGS)) {
+    if (s[k] === null || s[k] === undefined) s[k] = DEFAULT_SETTINGS[k];
+  }
+  const pts = Array.isArray(s.guts_points) ? s.guts_points.map(Number) : [];
+  s.guts_points = Array.from({ length: s.guts_sets }, (_, i) =>
+    Number.isFinite(pts[i]) ? pts[i] : i + 1,
+  );
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// IDs: team "07", student "07A" (team number, then member letter)
+// ---------------------------------------------------------------------------
+
+export const MEMBER_LETTERS = ['A', 'B', 'C', 'D'];
+
+/** "7", "07", " 07 " -> "07". Anything else -> null. */
+export function normTeam(raw) {
+  const s = String(raw ?? '').trim();
+  if (!/^\d{1,3}$/.test(s)) return null;
+  const n = Number(s);
+  if (n < 1) return null;
+  return String(n).padStart(2, '0');
+}
+
+/** "07A", "7a", "07 a" -> { id: "07A", team: "07", member: "A" }. Else null. */
+export function parseStudentId(raw) {
+  const s = String(raw ?? '').replace(/\s+/g, '').toUpperCase();
+  const m = /^(\d{1,3})([A-Z])$/.exec(s);
+  if (!m) return null;
+  const team = normTeam(m[1]);
+  if (!team || !MEMBER_LETTERS.includes(m[2])) return null;
+  return { id: team + m[2], team, member: m[2] };
+}
+
+export function teamSort(a, b) {
+  return Number(a) - Number(b) || String(a).localeCompare(String(b));
+}
+
+// ---------------------------------------------------------------------------
+// Answers
+// ---------------------------------------------------------------------------
+
+/**
+ * The form two answers are compared in. Graders copy what is on the sheet, so
+ * this only forgives what is clearly the same answer written differently:
+ * case, spaces, a leading "+", "$" signs, a unicode minus, leading zeros on a
+ * whole number and trailing zeros after a decimal point. It deliberately does
+ * NOT decide that 3/4 equals 0.75: list both in the key if both are accepted.
+ *
+ * supabase/schema.sql has norm_answer(), the same rules in SQL, for the public
+ * guts board. tests/db.mjs checks the two agree on every case in the unit tests.
+ */
+export function normAnswer(raw) {
+  let s = String(raw ?? '').toLowerCase();
+  s = s.replace(/[\s$]+/g, '');
+  s = s.replace(/[\u2212\u2013\u2014]/g, '-');
+  s = s.replace(/^\+/, '');
+  if (/^-?\d+$/.test(s)) {
+    const neg = s.startsWith('-');
+    let digits = s.replace(/^-/, '').replace(/^0+(?=\d)/, '');
+    if (digits === '0') return '0';
+    return (neg ? '-' : '') + digits;
+  }
+  if (/^-?\d*\.\d+$/.test(s)) {
+    const neg = s.startsWith('-');
+    let body = s.replace(/^-/, '');
+    let [int, frac] = body.split('.');
+    int = int.replace(/^0+(?=\d)/, '') || '0';
+    frac = frac.replace(/0+$/, '');
+    const out = frac ? `${int}.${frac}` : int;
+    if (out === '0') return '0';
+    return (neg ? '-' : '') + out;
+  }
+  return s;
+}
+
+/** A key cell may hold alternatives separated by "|". */
+export function keyAlternatives(key) {
+  if (key === null || key === undefined) return [];
+  return String(key)
+    .split('|')
+    .map(normAnswer)
+    .filter((a) => a !== '');
+}
+
+export function keyIsSet(key) {
+  return keyAlternatives(key).length > 0;
+}
+
+/**
+ * 'right' | 'wrong' | 'blank' | 'nokey'. A blank is the contestant's answer
+ * and is never right; an unset key marks nothing right or wrong.
+ */
+export function markAnswer(given, key) {
+  const g = normAnswer(given);
+  if (g === '') return 'blank';
+  const alts = keyAlternatives(key);
+  if (!alts.length) return 'nokey';
+  return alts.includes(g) ? 'right' : 'wrong';
+}
+
+/** Key rows -> { individual: [..], guts: [..], mystery: [..] }, 1-indexed by problem. */
+export function indexKey(rows) {
+  const out = { individual: [], guts: [], mystery: [] };
+  for (const r of rows || []) {
+    if (!out[r.round]) continue;
+    out[r.round][r.problem - 1] = r.answer ?? null;
+  }
+  return out;
+}
+
+export function keyGaps(keyList, count) {
+  const gaps = [];
+  for (let i = 0; i < count; i++) if (!keyIsSet(keyList[i])) gaps.push(i + 1);
+  return gaps;
+}
+
+// ---------------------------------------------------------------------------
+// Ranking: equal scores share a place, the next score down skips (1, 1, 3)
+// ---------------------------------------------------------------------------
+
+export function rankRows(rows, valueOf = (r) => r.score) {
+  const sorted = [...rows];
+  let place = 0;
+  let prev;
+  sorted.forEach((r, i) => {
+    const v = valueOf(r);
+    if (i === 0 || v !== prev) place = i + 1;
+    r.place = place;
+    prev = v;
+  });
+  return sorted;
+}
+
+export function ordinal(n) {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+// ---------------------------------------------------------------------------
+// Individual round
+// ---------------------------------------------------------------------------
+
+export function gradeSheet(answers, keyList, count) {
+  const marks = [];
+  let score = 0;
+  for (let i = 0; i < count; i++) {
+    const m = markAnswer(answers?.[i], keyList?.[i]);
+    marks.push(m);
+    if (m === 'right') score++;
+  }
+  return { score, marks };
+}
+
+/**
+ * Every entered sheet, scored and ranked. Disqualified students (or students
+ * on a disqualified team) are listed but not ranked.
+ */
+export function individualStandings({ sheets, students, teams, key, settings }) {
+  const s = withDefaults(settings);
+  const studentById = new Map((students || []).map((x) => [x.id, x]));
+  const teamById = new Map((teams || []).map((t) => [t.team, t]));
+  const rows = (sheets || []).map((sh) => {
+    const st = studentById.get(sh.id);
+    const tm = teamById.get(sh.team);
+    const { score, marks } = gradeSheet(sh.answers, key.individual, s.individual_problems);
+    return {
+      id: sh.id,
+      team: sh.team,
+      name: st?.name || sh.name || '',
+      teamName: tm?.name || '',
+      score,
+      marks,
+      dq: Boolean(st?.dq || tm?.dq),
+      onRoster: Boolean(st),
+      entered_by: sh.entered_by || '',
+    };
+  });
+  const ranked = rankRows(
+    rows.filter((r) => !r.dq).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)),
+  );
+  const dq = rows.filter((r) => r.dq).sort((a, b) => a.id.localeCompare(b.id));
+  dq.forEach((r) => (r.place = null));
+  return [...ranked, ...dq];
+}
+
+/** Per team: the sum of its best `best_of` members (disqualified members excluded). */
+export function teamIndividualScores(individualRows, settings) {
+  const s = withDefaults(settings);
+  const byTeam = new Map();
+  for (const r of individualRows) {
+    if (r.dq) continue;
+    if (!byTeam.has(r.team)) byTeam.set(r.team, []);
+    byTeam.get(r.team).push(r);
+  }
+  const out = new Map();
+  for (const [team, rows] of byTeam) {
+    const best = [...rows].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, s.best_of);
+    out.set(team, { score: best.reduce((t, r) => t + r.score, 0), counted: best.map((r) => r.id) });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Guts round
+// ---------------------------------------------------------------------------
+
+export function gutsProblemNumber(setNo, i, settings) {
+  return (setNo - 1) * withDefaults(settings).guts_per_set + i + 1;
+}
+
+export function gutsMaxPoints(settings) {
+  const s = withDefaults(settings);
+  return s.guts_points.reduce((t, p) => t + p * s.guts_per_set, 0);
+}
+
+export function gradeGutsSet(answers, setNo, keyList, settings) {
+  const s = withDefaults(settings);
+  const pts = s.guts_points[setNo - 1] ?? 0;
+  const marks = [];
+  let points = 0;
+  let correct = 0;
+  for (let i = 0; i < s.guts_per_set; i++) {
+    const m = markAnswer(answers?.[i], keyList?.[gutsProblemNumber(setNo, i, s) - 1]);
+    marks.push(m);
+    if (m === 'right') {
+      correct++;
+      points += pts;
+    }
+  }
+  return { points, correct, marks };
+}
+
+export function gutsStandings({ teams, gutsSets, key, settings }) {
+  const s = withDefaults(settings);
+  const rowsByTeam = new Map();
+  const ensure = (team) => {
+    if (!rowsByTeam.has(team)) {
+      const t = (teams || []).find((x) => x.team === team);
+      rowsByTeam.set(team, {
+        team,
+        name: t?.name || '',
+        dq: Boolean(t?.dq),
+        score: 0,
+        solved: 0,
+        sets: Array(s.guts_sets).fill(false),
+      });
+    }
+    return rowsByTeam.get(team);
+  };
+  for (const t of teams || []) ensure(t.team);
+  for (const g of gutsSets || []) {
+    if (g.set_no < 1 || g.set_no > s.guts_sets) continue;
+    const row = ensure(g.team);
+    const r = gradeGutsSet(g.answers, g.set_no, key.guts, s);
+    row.score += r.points;
+    row.solved += r.correct;
+    row.sets[g.set_no - 1] = true;
+  }
+  const all = [...rowsByTeam.values()];
+  const ranked = rankRows(all.filter((r) => !r.dq).sort((a, b) => b.score - a.score || teamSort(a.team, b.team)));
+  const dq = all.filter((r) => r.dq).sort((a, b) => teamSort(a.team, b.team));
+  dq.forEach((r) => (r.place = null));
+  return [...ranked, ...dq];
+}
+
+// ---------------------------------------------------------------------------
+// Clocks: elapsed time is the source of truth and only moves forward.
+// clock = { duration_s, running, started_at (ISO|null), elapsed_before }
+// ---------------------------------------------------------------------------
+
+export function clockElapsed(clock, nowMs = Date.now()) {
+  if (!clock) return 0;
+  const dur = Number(clock.duration_s) || 0;
+  let e = Number(clock.elapsed_before) || 0;
+  if (clock.running && clock.started_at) e += Math.max(0, (nowMs - Date.parse(clock.started_at)) / 1000);
+  return Math.min(dur, Math.max(0, e));
+}
+
+export function clockRemaining(clock, nowMs = Date.now()) {
+  if (!clock) return 0;
+  return Math.max(0, (Number(clock.duration_s) || 0) - clockElapsed(clock, nowMs));
+}
+
+export function clockPhase(clock, nowMs = Date.now()) {
+  if (!clock) return 'idle';
+  const e = clockElapsed(clock, nowMs);
+  if (e >= Number(clock.duration_s)) return 'over';
+  if (clock.running) return 'running';
+  return e > 0 ? 'paused' : 'idle';
+}
+
+export function formatClock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return (h ? `${h}:` : '') + `${mm}:${String(sec).padStart(2, '0')}`;
+}
+
+/** Whether the public guts board should be showing its frozen snapshot. */
+export function gutsShouldFreeze(clock, settings, nowMs = Date.now()) {
+  const s = withDefaults(settings);
+  if (s.freeze_mode === 'frozen') return true;
+  if (s.freeze_mode === 'live') return false;
+  if (!clock) return false;
+  const e = clockElapsed(clock, nowMs);
+  return e > 0 && clockRemaining(clock, nowMs) <= s.freeze_minutes * 60;
+}
+
+// ---------------------------------------------------------------------------
+// Mystery Dive
+//
+// Every sub starts at md_start and sinks md_decay points a second while the
+// round clock runs. Each event carries the round-clock second it happened at
+// (stamped by the server). Replaying the log in order gives every score at
+// any moment:
+//   rescue    the solving team +md_rescue          (not while at Rock Bottom)
+//   sabotage  the target team  -md_sabotage        (the solver is unchanged)
+//   nuke      the target team  -md_nuke            (staff event)
+//   salvage   the target team  set to md_salvage, and back off Rock Bottom
+//   wrong     nothing; kept so the proctor log is complete
+// A sub that reaches 0 hits Rock Bottom: it stays at 0, can still sabotage,
+// never gains again (salvage aside), and scores 0 for the round.
+// ---------------------------------------------------------------------------
+
+export const MYSTERY_KINDS = ['rescue', 'sabotage', 'wrong', 'nuke', 'salvage'];
+
+/** The team whose score an event changes, or null. */
+export function eventTarget(ev) {
+  if (ev.kind === 'rescue') return ev.team;
+  if (ev.kind === 'sabotage' || ev.kind === 'nuke' || ev.kind === 'salvage') return ev.target;
+  return null;
+}
+
+export function sortEvents(events) {
+  return [...(events || [])]
+    .filter((e) => !e.undone)
+    .sort((a, b) => Number(a.elapsed_s) - Number(b.elapsed_s) || Number(a.id) - Number(b.id));
+}
+
+/**
+ * Replays the log up to `atElapsed` seconds of round time.
+ * Returns Map team -> { score, sunk, sunkAt, solved: Set<problem>, rescues,
+ * sabotagesMade, sabotagesTaken }.
+ */
+export function mysteryReplay({ teams, events, settings, atElapsed }) {
+  const s = withDefaults(settings);
+  const decay = Number(s.md_decay);
+  const state = new Map();
+  const ensure = (team) => {
+    if (!state.has(team)) {
+      state.set(team, {
+        score: Number(s.md_start),
+        t: 0,
+        sunk: false,
+        sunkAt: null,
+        solved: new Set(),
+        rescues: 0,
+        sabotagesMade: 0,
+        sabotagesTaken: 0,
+        hits: 0,
+      });
+    }
+    return state.get(team);
+  };
+  for (const t of teams || []) ensure(t.team ?? t);
+
+  const advance = (st, to) => {
+    if (to <= st.t) return;
+    if (!st.sunk && decay > 0) {
+      const next = st.score - decay * (to - st.t);
+      if (next <= 0) {
+        st.sunkAt = st.t + st.score / decay;
+        st.score = 0;
+        st.sunk = true;
+      } else st.score = next;
+    }
+    st.t = to;
+  };
+  const hit = (st, amount, at) => {
+    if (st.sunk) return;
+    st.score -= amount;
+    st.hits++;
+    if (st.score <= 0) {
+      st.score = 0;
+      st.sunk = true;
+      st.sunkAt = at;
+    }
+  };
+
+  const limit = Number(atElapsed);
+  for (const ev of sortEvents(events)) {
+    const at = Number(ev.elapsed_s);
+    if (at > limit) break;
+    const solver = ev.team ? ensure(ev.team) : null;
+    const tgtId = eventTarget(ev);
+    const target = tgtId ? ensure(tgtId) : null;
+    for (const st of state.values()) advance(st, at);
+    if ((ev.kind === 'rescue' || ev.kind === 'sabotage') && solver && ev.problem) solver.solved.add(Number(ev.problem));
+    if (ev.kind === 'rescue' && solver) {
+      solver.rescues++;
+      if (!solver.sunk) solver.score += Number(s.md_rescue);
+    } else if (ev.kind === 'sabotage' && target) {
+      if (solver) solver.sabotagesMade++;
+      target.sabotagesTaken++;
+      hit(target, Number(s.md_sabotage), at);
+    } else if (ev.kind === 'nuke' && target) {
+      hit(target, Number(s.md_nuke), at);
+    } else if (ev.kind === 'salvage' && target) {
+      target.score = Number(s.md_salvage);
+      target.sunk = target.score <= 0;
+      target.sunkAt = target.sunk ? at : null;
+    }
+  }
+  for (const st of state.values()) advance(st, limit);
+  for (const st of state.values()) st.score = Math.max(0, st.score);
+  return state;
+}
+
+/** Ranked Mystery Dive results at a moment. Rock Bottom scores 0. */
+export function mysteryStandings({ teams, events, settings, atElapsed }) {
+  const replay = mysteryReplay({ teams, events, settings, atElapsed });
+  const teamById = new Map((teams || []).map((t) => [t.team, t]));
+  const rows = [...replay.entries()].map(([team, st]) => ({
+    team,
+    name: teamById.get(team)?.name || '',
+    dq: Boolean(teamById.get(team)?.dq),
+    live: st.score,
+    score: st.sunk ? 0 : round2(st.score),
+    sunk: st.sunk,
+    sunkAt: st.sunkAt,
+    solved: st.solved.size,
+    rescues: st.rescues,
+    sabotagesMade: st.sabotagesMade,
+    sabotagesTaken: st.sabotagesTaken,
+  }));
+  const ranked = rankRows(rows.filter((r) => !r.dq).sort((a, b) => b.score - a.score || teamSort(a.team, b.team)));
+  const dq = rows.filter((r) => r.dq).sort((a, b) => teamSort(a.team, b.team));
+  dq.forEach((r) => (r.place = null));
+  return [...ranked, ...dq];
+}
+
+/**
+ * What a proctor may do for `team` on `problem` with `answer`, before saving.
+ * { ok, reason, mark, sunk, alreadySolved }
+ */
+export function mysteryCheck({ team, problem, answer, key, events, settings, atElapsed, teams }) {
+  const s = withDefaults(settings);
+  const p = Number(problem);
+  if (!Number.isInteger(p) || p < 1 || p > s.md_problems) return { ok: false, reason: `Problem must be 1 to ${s.md_problems}.` };
+  const replay = mysteryReplay({ teams, events, settings: s, atElapsed });
+  const st = replay.get(team);
+  const alreadySolved = Boolean(st?.solved.has(p));
+  const mark = markAnswer(answer, key.mystery?.[p - 1]);
+  if (mark === 'nokey') return { ok: false, mark, reason: `Problem ${p} has no answer in the key yet. Ask an admin.` };
+  if (mark === 'blank') return { ok: false, mark, reason: 'Type the answer the team wrote.' };
+  return { ok: true, mark, sunk: Boolean(st?.sunk), alreadySolved, score: st ? st.score : s.md_start };
+}
+
+// ---------------------------------------------------------------------------
+// Combined team score
+// ---------------------------------------------------------------------------
+
+export function combinedStandings({ teams, individualRows, gutsRows, mysteryRows, settings }) {
+  const s = withDefaults(settings);
+  const ind = teamIndividualScores(individualRows, s);
+  const guts = new Map(gutsRows.map((r) => [r.team, r.score]));
+  const md = new Map(mysteryRows.map((r) => [r.team, r.score]));
+  const ids = new Set([...(teams || []).map((t) => t.team), ...ind.keys(), ...guts.keys(), ...md.keys()]);
+  const teamById = new Map((teams || []).map((t) => [t.team, t]));
+  const rows = [...ids].map((team) => {
+    const i = ind.get(team)?.score ?? 0;
+    const g = guts.get(team) ?? 0;
+    const m = md.get(team) ?? 0;
+    return {
+      team,
+      name: teamById.get(team)?.name || '',
+      dq: Boolean(teamById.get(team)?.dq),
+      individual: i,
+      counted: ind.get(team)?.counted || [],
+      guts: g,
+      mystery: m,
+      score: round2(i * s.w_individual + g * s.w_guts + m * s.w_mystery),
+    };
+  });
+  const ranked = rankRows(rows.filter((r) => !r.dq).sort((a, b) => b.score - a.score || teamSort(a.team, b.team)));
+  const dq = rows.filter((r) => r.dq).sort((a, b) => teamSort(a.team, b.team));
+  dq.forEach((r) => (r.place = null));
+  return [...ranked, ...dq];
+}
+
+// ---------------------------------------------------------------------------
+// CSV
+// ---------------------------------------------------------------------------
+
+/** RFC 4180-ish: quoted fields, doubled quotes, newlines inside quotes. */
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQ = false;
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
+  const delim = !src.includes(',') && src.includes('\t') ? '\t' : null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (inQ) {
+      if (c === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else inQ = false;
+      } else field += c;
+    } else if (c === '"' && field === '') inQ = true;
+    else if (c === (delim || ',') || (!delim && c === '\t')) {
+      row.push(field);
+      field = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && src[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.map((r) => r.map((f) => f.trim())).filter((r) => r.some((f) => f !== ''));
+}
+
+function csvCell(v) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function toCsv(header, rows) {
+  return [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------------------
+// Roster import
+//
+// Takes, pasted or uploaded:
+//  - the registration site's Staff export (header row with competitor_id,
+//    team_code, team_name, full_name, division, status). Online teams and
+//    cancelled teams are left out, since this portal is in-person only.
+//  - or simple lines: "07A, Jane Doe" for a student, "07, Kelp Forest" for a team.
+// Returns { students, teams, skipped: [{ line, reason }], left: { online, cancelled } }.
+// ---------------------------------------------------------------------------
+
+export function parseRoster(text) {
+  const rows = parseCsv(text);
+  const students = new Map();
+  const teams = new Map();
+  const skipped = [];
+  const left = { online: 0, cancelled: 0 };
+  if (!rows.length) return { students: [], teams: [], skipped, left };
+
+  const header = rows[0].map((h) => h.toLowerCase().replace(/\s+/g, '_'));
+  const col = (name) => header.indexOf(name);
+  if (col('competitor_id') >= 0 || col('team_code') >= 0) {
+    const ci = {
+      id: col('competitor_id'),
+      team: col('team_code'),
+      teamName: col('team_name'),
+      name: col('full_name'),
+      division: col('division'),
+      status: col('status'),
+    };
+    rows.slice(1).forEach((r, n) => {
+      const line = n + 2;
+      const division = (r[ci.division] || '').toLowerCase();
+      const status = (r[ci.status] || '').toLowerCase();
+      if (division.includes('online')) {
+        left.online++;
+        return;
+      }
+      if (status === 'cancelled') {
+        left.cancelled++;
+        return;
+      }
+      const team = normTeam(r[ci.team]);
+      if (!team) {
+        skipped.push({ line, reason: `no team number ("${r[ci.team] || ''}")` });
+        return;
+      }
+      if (!teams.has(team) || (r[ci.teamName] && !teams.get(team).name)) {
+        teams.set(team, { team, name: r[ci.teamName] || teams.get(team)?.name || '' });
+      }
+      const rawId = r[ci.id] || '';
+      if (!rawId) return; // a team with no members yet
+      const sid = parseStudentId(rawId);
+      if (!sid) {
+        skipped.push({ line, reason: `unreadable ID "${rawId}"` });
+        return;
+      }
+      if (sid.team !== team) {
+        skipped.push({ line, reason: `${sid.id} is listed under team ${team}` });
+        return;
+      }
+      students.set(sid.id, { id: sid.id, team, name: r[ci.name] || '' });
+    });
+  } else {
+    rows.forEach((r, n) => {
+      const line = n + 1;
+      const first = r[0] || '';
+      const rest = r.slice(1).filter(Boolean).join(' ').trim();
+      const sid = parseStudentId(first);
+      if (sid) {
+        students.set(sid.id, { id: sid.id, team: sid.team, name: rest });
+        if (!teams.has(sid.team)) teams.set(sid.team, { team: sid.team, name: '' });
+        return;
+      }
+      const team = normTeam(first);
+      if (team) {
+        teams.set(team, { team, name: rest });
+        return;
+      }
+      if (n === 0) return; // a header row
+      skipped.push({ line, reason: `no ID or team number in "${r.join(', ').slice(0, 40)}"` });
+    });
+  }
+  return {
+    students: [...students.values()].sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })),
+    teams: [...teams.values()].sort((a, b) => teamSort(a.team, b.team)),
+    skipped,
+    left,
+  };
+}
+
+/** Names typed at sign-in are remembered per laptop; this keeps the list tidy. */
+export function rememberName(list, name, max = 8) {
+  const n = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!n) return list || [];
+  return [n, ...(list || []).filter((x) => x.toLowerCase() !== n.toLowerCase())].slice(0, max);
+}

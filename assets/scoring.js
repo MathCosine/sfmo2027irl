@@ -354,19 +354,35 @@ export function gutsShouldFreeze(clock, settings, nowMs = Date.now()) {
 // any moment:
 //   rescue    the solving team +md_rescue          (not while at Rock Bottom)
 //   sabotage  the target team  -md_sabotage        (the solver is unchanged)
-//   nuke      the target team  -md_nuke            (staff event)
-//   salvage   the target team  set to md_salvage, and back off Rock Bottom
 //   wrong     nothing; kept so the proctor log is complete
+// Staff events treat every team the same:
+//   supply    every sub still afloat +amount
+//   salvage   every sub at Rock Bottom comes back up at amount (md_salvage);
+//             with a target, only that team (older logs)
+//   calm      for duration_s, no sub sinks
+//   double    for duration_s, a rescue is worth amount times as much (2)
+//   quiet     for duration_s, sabotage does nothing (the desk refuses it)
+//   nuke      the target team -md_nuke (older logs; no longer offered)
 // A sub that reaches 0 hits Rock Bottom: it stays at 0, can still sabotage,
-// never gains again (salvage aside), and scores 0 for the round.
+// never gains again (a salvage aside), and scores 0 for the round.
 // ---------------------------------------------------------------------------
 
-export const MYSTERY_KINDS = ['rescue', 'sabotage', 'wrong', 'nuke', 'salvage'];
+export const MYSTERY_KINDS = ['rescue', 'sabotage', 'wrong', 'supply', 'salvage', 'calm', 'double', 'quiet', 'nuke'];
+export const STAFF_EVENTS = ['supply', 'salvage', 'calm', 'double', 'quiet'];
+export const WINDOW_EVENTS = ['calm', 'double', 'quiet'];
+/** What each staff event does unless the admin changes it when starting it. */
+export const STAFF_DEFAULTS = {
+  supply: { amount: 15 },
+  salvage: { amount: null }, // md_salvage
+  calm: { duration_s: 120 },
+  double: { amount: 2, duration_s: 180 },
+  quiet: { duration_s: 120 },
+};
 
-/** The team whose score an event changes, or null. */
+/** The team whose score an event changes, or null (null also for all-team events). */
 export function eventTarget(ev) {
   if (ev.kind === 'rescue') return ev.team;
-  if (ev.kind === 'sabotage' || ev.kind === 'nuke' || ev.kind === 'salvage') return ev.target;
+  if (ev.kind === 'sabotage' || ev.kind === 'nuke' || ev.kind === 'salvage') return ev.target || null;
   return null;
 }
 
@@ -376,27 +392,75 @@ export function sortEvents(events) {
     .sort((a, b) => Number(a.elapsed_s) - Number(b.elapsed_s) || Number(a.id) - Number(b.id));
 }
 
+/** Timed staff events as [start, end) windows of round time, up to `limit`. */
+export function mysteryWindows(events, limit = Infinity) {
+  const out = [];
+  for (const ev of sortEvents(events)) {
+    if (!WINDOW_EVENTS.includes(ev.kind)) continue;
+    const start = Number(ev.elapsed_s);
+    if (start > limit) break;
+    const dur = Number(ev.duration_s) || 0;
+    if (dur <= 0) continue;
+    out.push({ id: ev.id, kind: ev.kind, start, end: start + dur, amount: ev.amount == null ? null : Number(ev.amount) });
+  }
+  return out;
+}
+
+/** The timed staff events running at round second `at`. */
+export function activeWindows(events, at) {
+  return mysteryWindows(events, at).filter((w) => w.start <= at && at < w.end);
+}
+
+function mergeWindows(list) {
+  const sorted = [...list].sort((a, b) => a.start - b.start);
+  const out = [];
+  for (const w of sorted) {
+    const last = out[out.length - 1];
+    if (last && w.start <= last.end) last.end = Math.max(last.end, w.end);
+    else out.push({ start: w.start, end: w.end });
+  }
+  return out;
+}
+
 /**
  * Replays the log up to `atElapsed` seconds of round time.
  * Returns Map team -> { score, sunk, sunkAt, solved: Set<problem>, rescues,
- * sabotagesMade, sabotagesTaken }.
+ * sabotagesMade, sabotagesTaken, hits }.
  */
 export function mysteryReplay({ teams, events, settings, atElapsed }) {
   const s = withDefaults(settings);
   const decay = Number(s.md_decay);
+  const limit = Number(atElapsed);
+  const windows = mysteryWindows(events, limit);
+  const calm = mergeWindows(windows.filter((w) => w.kind === 'calm'));
+  const inWindow = (kind, at) => windows.filter((w) => w.kind === kind && w.start <= at && at < w.end);
+
+  // Seconds of sinking between a and b: the time not covered by calm water.
+  const sinkSeconds = (a, b) => {
+    let covered = 0;
+    for (const w of calm) covered += Math.max(0, Math.min(b, w.end) - Math.max(a, w.start));
+    return b - a - covered;
+  };
+  // The round second at which `need` seconds of sinking have passed since a.
+  const afterSinking = (a, need) => {
+    let t = a;
+    for (const w of calm) {
+      if (w.end <= t) continue;
+      if (w.start > t) {
+        if (need <= w.start - t) return t + need;
+        need -= w.start - t;
+      }
+      t = Math.max(t, w.end);
+    }
+    return t + need;
+  };
+
   const state = new Map();
   const ensure = (team) => {
     if (!state.has(team)) {
       state.set(team, {
-        score: Number(s.md_start),
-        t: 0,
-        sunk: false,
-        sunkAt: null,
-        solved: new Set(),
-        rescues: 0,
-        sabotagesMade: 0,
-        sabotagesTaken: 0,
-        hits: 0,
+        score: Number(s.md_start), t: 0, sunk: false, sunkAt: null, solved: new Set(),
+        rescues: 0, sabotagesMade: 0, sabotagesTaken: 0, hits: 0,
       });
     }
     return state.get(team);
@@ -406,9 +470,9 @@ export function mysteryReplay({ teams, events, settings, atElapsed }) {
   const advance = (st, to) => {
     if (to <= st.t) return;
     if (!st.sunk && decay > 0) {
-      const next = st.score - decay * (to - st.t);
+      const next = st.score - decay * sinkSeconds(st.t, to);
       if (next <= 0) {
-        st.sunkAt = st.t + st.score / decay;
+        st.sunkAt = afterSinking(st.t, st.score / decay);
         st.score = 0;
         st.sunk = true;
       } else st.score = next;
@@ -425,8 +489,12 @@ export function mysteryReplay({ teams, events, settings, atElapsed }) {
       st.sunkAt = at;
     }
   };
+  const raise = (st, to, at) => {
+    st.score = to;
+    st.sunk = to <= 0;
+    st.sunkAt = st.sunk ? at : null;
+  };
 
-  const limit = Number(atElapsed);
   for (const ev of sortEvents(events)) {
     const at = Number(ev.elapsed_s);
     if (at > limit) break;
@@ -437,17 +505,22 @@ export function mysteryReplay({ teams, events, settings, atElapsed }) {
     if ((ev.kind === 'rescue' || ev.kind === 'sabotage') && solver && ev.problem) solver.solved.add(Number(ev.problem));
     if (ev.kind === 'rescue' && solver) {
       solver.rescues++;
-      if (!solver.sunk) solver.score += Number(s.md_rescue);
+      const times = Math.max(1, ...inWindow('double', at).map((w) => w.amount ?? 2));
+      if (!solver.sunk) solver.score += Number(s.md_rescue) * times;
     } else if (ev.kind === 'sabotage' && target) {
+      if (inWindow('quiet', at).length) continue; // switched off; the desk refuses these
       if (solver) solver.sabotagesMade++;
       target.sabotagesTaken++;
       hit(target, Number(s.md_sabotage), at);
     } else if (ev.kind === 'nuke' && target) {
       hit(target, Number(s.md_nuke), at);
-    } else if (ev.kind === 'salvage' && target) {
-      target.score = Number(s.md_salvage);
-      target.sunk = target.score <= 0;
-      target.sunkAt = target.sunk ? at : null;
+    } else if (ev.kind === 'salvage') {
+      const to = ev.amount == null ? Number(s.md_salvage) : Number(ev.amount);
+      if (target) raise(target, to, at);
+      else for (const st of state.values()) if (st.sunk) raise(st, to, at);
+    } else if (ev.kind === 'supply') {
+      const add = ev.amount == null ? STAFF_DEFAULTS.supply.amount : Number(ev.amount);
+      for (const st of state.values()) if (!st.sunk) st.score += add;
     }
   }
   for (const st of state.values()) advance(st, limit);

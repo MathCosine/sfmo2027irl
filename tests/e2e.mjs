@@ -1,0 +1,267 @@
+// Browser tests of the portal and both boards, in practice mode (no server).
+//   node tests/e2e.mjs
+// Needs Playwright with Chromium (npm i -D playwright && npx playwright install chromium).
+
+import { createServer } from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { extname, join, normalize, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = join(ROOT, 'tests', 'out');
+const TYPES = {
+  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.png': 'image/png', '.json': 'application/json', '.txt': 'text/plain',
+};
+
+const server = createServer(async (req, res) => {
+  try {
+    const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
+    if (path.startsWith('..')) throw new Error('outside');
+    const body = await readFile(join(ROOT, path || 'index.html'));
+    res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' });
+    res.end(body);
+  } catch {
+    res.writeHead(404);
+    res.end('not found');
+  }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const BASE = `http://127.0.0.1:${server.address().port}`;
+await mkdir(OUT, { recursive: true });
+
+const browser = await chromium.launch();
+let passed = 0;
+let failed = 0;
+
+async function check(name, fn) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`page error: ${e.message}`));
+  page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text()}`));
+  try {
+    await fn(page, context);
+    if (errors.length) throw new Error(errors.join('\n'));
+    passed++;
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n     ${String(e.message || e).split('\n').join('\n     ')}`);
+    await page.screenshot({ path: join(OUT, `${name.replace(/\W+/g, '-')}.png`), fullPage: true }).catch(() => {});
+  } finally {
+    await context.close();
+  }
+}
+
+const expect = (cond, msg) => {
+  if (!cond) throw new Error(msg);
+};
+
+async function signIn(page, name = 'Thomas Ni', password = 'admin') {
+  await page.goto(`${BASE}/index.html?demo=1`);
+  await page.fill('#signin-name', name);
+  await page.fill('#signin-pass', password);
+  await page.click('form button[type=submit]');
+  await page.waitForSelector('.rail');
+}
+
+async function go(page, route) {
+  await page.evaluate((r) => (location.hash = r), `#/${route}`);
+  await page.waitForTimeout(250);
+}
+
+/** Clicks the OK button of the open dialog. */
+async function confirm(page) {
+  await page.waitForSelector('dialog[open] button[type=submit]');
+  await page.click('dialog[open] button[type=submit]');
+  await page.waitForTimeout(250);
+}
+
+async function toastText(page, re) {
+  await page.waitForFunction((src) => [...document.querySelectorAll('.toast')].some((t) => new RegExp(src).test(t.textContent)), re.source, { timeout: 4000 });
+}
+
+async function loadSample(page) {
+  await go(page, 'admin/settings');
+  await page.click('text=Load a sample contest');
+  await confirm(page);
+  await toastText(page, /Sample contest loaded/);
+}
+
+// ---------------------------------------------------------------------------
+
+await check('sign in and every page draws', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  for (const r of ['', 'individual', 'guts', 'mystery', 'results', 'admin/key', 'admin/teams', 'admin/clocks', 'admin/settings', 'admin/accounts']) {
+    await go(page, r);
+    await page.waitForSelector('main h1');
+  }
+});
+
+await check('number of teams fills and trims the list', async (page) => {
+  await signIn(page);
+  await go(page, 'admin/teams');
+  await page.fill('.count-input', '5');
+  await page.click('.team-count button');
+  await confirm(page);
+  await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 5);
+  const nums = await page.$$eval('.team-num', (els) => els.map((e) => e.textContent));
+  expect(nums.join(',') === '01,02,03,04,05', `teams were ${nums}`);
+  await page.fill('.count-input', '3');
+  await page.click('.team-count button');
+  await confirm(page);
+  await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
+});
+
+await check('individual: any student on a listed team, a prompt for one not on the list', async (page) => {
+  await signIn(page);
+  await go(page, 'admin/teams');
+  await page.fill('.count-input', '3');
+  await page.click('.team-count button');
+  await confirm(page);
+  await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
+
+  // Only team numbers: no prompt.
+  await go(page, 'individual');
+  await page.fill('#ind-id', '02c');
+  await page.fill('.ans-input >> nth=0', '3');
+  await page.click('text=Save sheet');
+  await toastText(page, /Saved 02C/);
+
+  // A team that is not on the list is refused.
+  await page.fill('#ind-id', '09A');
+  await page.fill('.ans-input >> nth=0', '3');
+  await page.click('text=Save sheet');
+  await page.waitForSelector('.form-error:has-text("no team 09")');
+  await page.click('text=Clear');
+  await confirm(page);
+
+  // With a student list, someone missing from it asks first.
+  await go(page, 'admin/teams');
+  await page.fill('input[aria-label="New student ID"]', '01A');
+  await page.fill('input[aria-label="New student name"]', 'Ada Lovelace');
+  await page.click('text=Add student');
+  await toastText(page, /Saved 01A/);
+  await go(page, 'individual');
+  await page.fill('#ind-id', '01B');
+  await page.fill('.ans-input >> nth=0', '3');
+  await page.click('text=Save sheet');
+  await page.waitForSelector('dialog[open] h2:has-text("Save 01B anyway?")');
+  await confirm(page);
+  await toastText(page, /Saved 01B/);
+});
+
+await check('guts: save a set', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await go(page, 'guts');
+  await page.fill('#guts-team', '12');
+  await page.press('#guts-team', 'Enter');
+  await page.fill('#guts-set', '1');
+  await page.press('#guts-set', 'Enter');
+  await page.fill('.ans-input >> nth=0', '101');
+  await page.click('text=Save set');
+  await toastText(page, /Saved team 12, set 1: 1 right/);
+});
+
+await check('mystery: rescue, staff events, quiet running stops sabotage', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await go(page, 'mystery');
+  // Problem 25 is unused in the sample; its key is 225.
+  await page.fill('#md-team', '01');
+  await page.press('#md-team', 'Enter');
+  await page.fill('#md-problem', '25');
+  await page.press('#md-problem', 'Enter');
+  await page.fill('#md-answer', '225');
+  await page.press('#md-answer', 'Enter');
+  await page.waitForSelector('.verdict-right');
+  await page.click('.btn-rescue');
+  await toastText(page, /Team 01 rescued: \+20/);
+
+  // Double rescue makes the next rescue worth 40.
+  await page.click('.staff-double .btn-staff');
+  await confirm(page);
+  await toastText(page, /Double rescue/);
+  await page.waitForSelector('.effect-double');
+  await page.fill('#md-team', '02');
+  await page.press('#md-team', 'Enter');
+  await page.fill('#md-problem', '26');
+  await page.fill('#md-answer', '226');
+  await page.press('#md-answer', 'Enter');
+  await page.waitForSelector('.btn-rescue:has-text("+40")');
+  await page.click('.btn-rescue');
+  await toastText(page, /\+40/);
+
+  // Quiet running: the sabotage button is off.
+  await page.click('.staff-quiet .btn-staff');
+  await confirm(page);
+  await page.waitForSelector('.effect-quiet');
+  await page.fill('#md-team', '03');
+  await page.press('#md-team', 'Enter');
+  await page.fill('#md-problem', '27');
+  await page.fill('#md-answer', '227');
+  await page.press('#md-answer', 'Enter');
+  await page.waitForSelector('.verdict-right');
+  expect(await page.isDisabled('.btn-sabotage'), 'sabotage should be off during quiet running');
+  await page.waitForSelector('text=Quiet running: sabotage is off');
+
+  // Supply drop shows in the log; undo it.
+  await page.click('text=Clear');
+  await page.click('.staff-supply .btn-staff');
+  await confirm(page);
+  await page.waitForSelector('.log-supply');
+  const before = await page.$$eval('.log-supply', (e) => e.length);
+  await page.click('.log-row.log-supply >> nth=0 >> button');
+  await confirm(page);
+  await page.waitForFunction((n) => document.querySelectorAll('.log-supply.log-undone').length >= 1 && document.querySelectorAll('.log-supply').length === n, before);
+});
+
+await check('results tabs and problem check', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await go(page, 'results');
+  for (const t of ['Individual', 'Guts', 'Mystery Dive', 'Problem check', 'Teams overall']) {
+    await page.click(`.tabs button:has-text("${t}")`);
+    await page.waitForSelector('.table, .problem-check, .muted');
+  }
+});
+
+await check('a grader cannot open admin pages', async (page) => {
+  await signIn(page, 'Pat Grader', 'x');
+  const admin = await page.$('.rail-nav a[href="#/admin/key"], .rail-nav a:has-text("Admin")');
+  expect(!admin, 'grader should not see Admin');
+  await go(page, 'admin/key');
+  await page.waitForTimeout(200);
+  expect(!(await page.$('.key-grid, .admin-key')), 'grader reached the key page');
+});
+
+await check('guts board draws from practice data', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await page.goto(`${BASE}/guts.html?demo=1`);
+  await page.waitForSelector('.board-row', { timeout: 8000 });
+  await page.screenshot({ path: join(OUT, 'board-guts.png') });
+});
+
+await check('mystery board draws one sub per team', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await page.goto(`${BASE}/mystery.html?demo=1`);
+  await page.waitForSelector('.sub', { timeout: 8000 });
+  const subs = await page.$$eval('.sub', (e) => e.length);
+  expect(subs >= 1, 'no subs drawn');
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: join(OUT, 'board-mystery.png') });
+});
+
+await browser.close();
+server.close();
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

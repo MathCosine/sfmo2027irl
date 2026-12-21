@@ -113,11 +113,13 @@ create table if not exists guts_sets (
 
 create table if not exists mystery_events (
   id         bigint generated always as identity primary key,
-  kind       text not null check (kind in ('rescue', 'sabotage', 'wrong', 'nuke', 'salvage')),
+  kind       text not null,
   team       text,              -- the team that solved (rescue, sabotage, wrong)
-  target     text,              -- the team hit (sabotage, nuke) or salvaged
+  target     text,              -- the team hit by a sabotage
   problem    smallint,
   answer     text,
+  amount     numeric,           -- staff events: points (supply, salvage) or multiplier (double)
+  duration_s numeric,           -- staff events: how long calm, double and quiet last
   elapsed_s  numeric(8, 2) not null,  -- round-clock second, stamped by the server
   entered_by text not null default '',
   by_id      uuid,
@@ -126,6 +128,13 @@ create table if not exists mystery_events (
   undone_by  text not null default ''
 );
 alter table mystery_events add column if not exists by_id uuid;
+alter table mystery_events add column if not exists amount numeric;
+alter table mystery_events add column if not exists duration_s numeric;
+-- Staff events are fair to every team: supply, salvage, calm, double, quiet.
+-- 'nuke' stays valid so an older log still reads.
+alter table mystery_events drop constraint if exists mystery_events_kind_check;
+alter table mystery_events add constraint mystery_events_kind_check
+  check (kind in ('rescue', 'sabotage', 'wrong', 'supply', 'salvage', 'calm', 'double', 'quiet', 'nuke'));
 
 -- -----------------------------------------------------------------------------
 -- Coordination: sheet locks and who is signed in.
@@ -348,23 +357,32 @@ $$;
 --   rescue / sabotage / wrong: any staff;  nuke / salvage: admins.
 -- -----------------------------------------------------------------------------
 drop function if exists mystery_act(text, text, text, int, text, text);
+drop function if exists mystery_act(text, text, text, int, text);
 create or replace function mystery_act(
-  p_kind text, p_team text, p_target text, p_problem int, p_answer text)
+  p_kind text, p_team text, p_target text, p_problem int, p_answer text,
+  p_amount numeric default null, p_duration numeric default null)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   c clocks;
   s settings;
   k text;
+  e numeric;
+  quiet_left numeric;
   ev mystery_events;
+  amt numeric := p_amount;
+  dur numeric := p_duration;
+  staff_kind boolean := p_kind in ('supply', 'salvage', 'calm', 'double', 'quiet', 'nuke');
 begin
   if not is_staff() then raise exception 'Sign in first.' using errcode = '42501'; end if;
-  if p_kind in ('nuke', 'salvage') and not is_admin() then
-    raise exception 'Only an admin can % a team.', p_kind using errcode = '42501';
-  end if;
-  if p_kind not in ('rescue', 'sabotage', 'wrong', 'nuke', 'salvage') then
+  if p_kind not in ('rescue', 'sabotage', 'wrong', 'supply', 'salvage', 'calm', 'double', 'quiet', 'nuke') then
     raise exception 'Unknown action %', p_kind;
   end if;
+  if staff_kind and not is_admin() then
+    raise exception 'Only an admin can start a staff event.' using errcode = '42501';
+  end if;
   select * into s from settings where id = 1;
+  select * into c from clocks where round = 'mystery';
+  e := round(clock_elapsed(c), 2);
 
   if p_kind in ('rescue', 'sabotage', 'wrong') then
     if not exists (select 1 from teams where team = p_team) then
@@ -388,25 +406,54 @@ begin
     end if;
   end if;
 
-  if p_kind in ('sabotage', 'nuke', 'salvage') then
+  if p_kind = 'sabotage' then
     if not exists (select 1 from teams where team = p_target) then
       raise exception 'Team % is not on the team list.', p_target using errcode = 'P0001';
     end if;
-    if p_kind = 'sabotage' and p_target = p_team then
+    if p_target = p_team then
       raise exception 'A team cannot sabotage itself.' using errcode = 'P0001';
+    end if;
+    select max(elapsed_s + duration_s) - e into quiet_left from mystery_events
+     where kind = 'quiet' and not undone and elapsed_s <= e and e < elapsed_s + duration_s;
+    if quiet_left is not null then
+      raise exception 'Quiet running: sabotage is off for another % seconds.', ceil(quiet_left) using errcode = 'P0001';
     end if;
   end if;
 
-  select * into c from clocks where round = 'mystery';
-  insert into mystery_events (kind, team, target, problem, answer, elapsed_s, entered_by, by_id)
+  if p_kind = 'nuke' and not exists (select 1 from teams where team = p_target) then
+    raise exception 'Team % is not on the team list.', p_target using errcode = 'P0001';
+  end if;
+  if p_kind = 'salvage' and p_target is not null and not exists (select 1 from teams where team = p_target) then
+    raise exception 'Team % is not on the team list.', p_target using errcode = 'P0001';
+  end if;
+
+  -- Staff event sizes, with sensible bounds.
+  if p_kind = 'supply' then
+    amt := coalesce(amt, 15);
+    if amt <= 0 or amt > 1000 then raise exception 'A supply drop is 1 to 1000 points.' using errcode = 'P0001'; end if;
+  elsif p_kind = 'salvage' then
+    amt := coalesce(amt, s.md_salvage);
+    if amt <= 0 or amt > 100000 then raise exception 'Salvage sets a score above 0.' using errcode = 'P0001'; end if;
+  elsif p_kind = 'double' then
+    amt := coalesce(amt, 2);
+    if amt < 1 or amt > 5 then raise exception 'Rescues can be worth 1 to 5 times as much.' using errcode = 'P0001'; end if;
+  else
+    amt := null;
+  end if;
+  if p_kind in ('calm', 'double', 'quiet') then
+    dur := coalesce(dur, case p_kind when 'double' then 180 else 120 end);
+    if dur < 10 or dur > 1800 then raise exception 'Staff events last 10 seconds to 30 minutes.' using errcode = 'P0001'; end if;
+  else
+    dur := null;
+  end if;
+
+  insert into mystery_events (kind, team, target, problem, answer, amount, duration_s, elapsed_s, entered_by, by_id)
   values (p_kind,
-          case when p_kind in ('nuke', 'salvage') then null else p_team end,
+          case when staff_kind then null else p_team end,
           case when p_kind in ('sabotage', 'nuke', 'salvage') then p_target else null end,
-          case when p_kind in ('nuke', 'salvage') then null else p_problem end,
-          case when p_kind in ('nuke', 'salvage') then null else left(p_answer, 100) end,
-          round(clock_elapsed(c), 2),
-          my_name(),
-          jwt_uid())
+          case when staff_kind then null else p_problem end,
+          case when staff_kind then null else left(p_answer, 100) end,
+          amt, dur, e, my_name(), jwt_uid())
   returning * into ev;
   return to_jsonb(ev);
 end $$;
@@ -598,8 +645,9 @@ language sql stable security definer set search_path = public, pg_temp as $$
     'settings', jsonb_build_object('md_start', s.md_start, 'md_decay', s.md_decay, 'md_rescue', s.md_rescue,
                                    'md_sabotage', s.md_sabotage, 'md_nuke', s.md_nuke, 'md_salvage', s.md_salvage),
     'teams', coalesce((select jsonb_agg(jsonb_build_array(team, name) order by team) from teams where not dq), '[]'),
-    -- [id, kind, team, target, elapsed_s, problem]; wrong answers are not shown
-    'events', coalesce((select jsonb_agg(jsonb_build_array(id, kind, team, target, elapsed_s, problem) order by id)
+    -- [id, kind, team, target, elapsed_s, problem, amount, duration_s];
+    -- wrong answers are not shown
+    'events', coalesce((select jsonb_agg(jsonb_build_array(id, kind, team, target, elapsed_s, problem, amount, duration_s) order by id)
                           from mystery_events where not undone and kind <> 'wrong'), '[]'))
   from settings s where s.id = 1
 $$;
@@ -662,7 +710,7 @@ begin
   foreach fn in array array[
     'jwt_uid()', 'is_admin()', 'is_staff()', 'my_name()', 'clock_action(text, text, numeric)',
     'claim_sheet(text, text, text, int)', 'release_sheet(text, text, text)',
-    'mystery_act(text, text, text, int, text)', 'mystery_undo(bigint, boolean)',
+    'mystery_act(text, text, text, int, text, numeric, numeric)', 'mystery_undo(bigint, boolean)',
     'clear_results()', 'clock_elapsed(clocks, timestamptz)',
     'staff_create(text, text, text, text)', 'staff_update(uuid, text, text, text, boolean)',
     'staff_set_password(uuid, text)', 'staff_delete(uuid)'

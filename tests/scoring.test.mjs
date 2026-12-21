@@ -6,7 +6,7 @@ import {
   rankRows, ordinal, gradeSheet, individualStandings, teamIndividualScores,
   gutsProblemNumber, gutsMaxPoints, gradeGutsSet, gutsStandings,
   clockElapsed, clockRemaining, clockPhase, formatClock, gutsShouldFreeze,
-  mysteryReplay, mysteryStandings, mysteryCheck, combinedStandings,
+  mysteryReplay, mysteryStandings, mysteryCheck, combinedStandings, activeWindows, STAFF_EVENTS,
   parseCsv, toCsv, parseRoster, rememberName, loginFor, withDefaults, DEFAULT_SETTINGS,
 } from '../assets/scoring.js';
 
@@ -217,6 +217,78 @@ test('mystery: sinking by decay alone, at the right moment', () => {
   // A rescue after the sub has decayed to the bottom does nothing.
   const late = mysteryReplay({ teams: ['01'], events: [ev(1, 150, 'rescue', '01', { problem: 1 })], settings: { md_start: 1 }, atElapsed: 500 }).get('01');
   assert.equal(late.score, 0);
+});
+
+const near = (a, b) => Math.abs(a - b) < 1e-9;
+
+test('staff events: supply drop lifts every sub still afloat, and only those', () => {
+  const settings = { md_start: 15, md_decay: 0 };
+  const events = [
+    ev(1, 10, 'sabotage', '02', { target: '01', problem: 1 }),
+    ev(2, 11, 'sabotage', '03', { target: '01', problem: 1 }), // 01 at Rock Bottom
+    ev(3, 20, 'supply', null, { amount: 15 }),
+  ];
+  const r = mysteryReplay({ teams: ['01', '02', '03'], events, settings, atElapsed: 30 });
+  assert.equal(r.get('01').score, 0);
+  assert.equal(r.get('02').score, 30);
+  assert.equal(r.get('03').score, 30);
+  // Without an amount it uses the default, 15.
+  const d = mysteryReplay({ teams: ['01'], events: [ev(1, 5, 'supply', null)], settings, atElapsed: 6 });
+  assert.equal(d.get('01').score, 30);
+});
+
+test('staff events: salvage brings every sub at Rock Bottom back, and nobody else', () => {
+  const settings = { md_start: 15, md_decay: 0, md_salvage: 10 };
+  const events = [
+    ev(1, 10, 'sabotage', '02', { target: '01', problem: 1 }),
+    ev(2, 11, 'sabotage', '03', { target: '01', problem: 1 }),
+    ev(3, 12, 'sabotage', '01', { target: '03', problem: 2 }),
+    ev(4, 13, 'sabotage', '02', { target: '03', problem: 2 }), // 01 and 03 at Rock Bottom
+    ev(5, 20, 'salvage', null),
+  ];
+  const r = mysteryReplay({ teams: ['01', '02', '03'], events, settings, atElapsed: 30 });
+  assert.equal(r.get('01').score, 10);
+  assert.equal(r.get('01').sunk, false);
+  assert.equal(r.get('03').score, 10);
+  assert.equal(r.get('02').score, 15);
+});
+
+test('staff events: calm water stops every sub sinking for its length', () => {
+  const calm = [ev(1, 100, 'calm', null, { duration_s: 120 })];
+  const r = mysteryReplay({ teams: ['01'], events: calm, settings: {}, atElapsed: 300 }).get('01');
+  assert.ok(near(r.score, 200 - 0.01 * 180));
+  const during = mysteryReplay({ teams: ['01'], events: calm, settings: {}, atElapsed: 160 }).get('01');
+  assert.ok(near(during.score, 199));
+  // The moment of Rock Bottom accounts for the calm.
+  const s = { md_start: 1, md_decay: 0.01 };
+  const sunk = mysteryReplay({ teams: ['01'], events: [ev(1, 50, 'calm', null, { duration_s: 30 })], settings: s, atElapsed: 500 }).get('01');
+  assert.equal(sunk.sunk, true);
+  assert.ok(near(sunk.sunkAt, 130));
+  // Overlapping calms do not count twice.
+  const two = [ev(1, 100, 'calm', null, { duration_s: 60 }), ev(2, 130, 'calm', null, { duration_s: 60 })];
+  assert.ok(near(mysteryReplay({ teams: ['01'], events: two, settings: {}, atElapsed: 300 }).get('01').score, 200 - 0.01 * 210));
+});
+
+test('staff events: double rescue and quiet running are windows of round time', () => {
+  const settings = { md_start: 100, md_decay: 0 };
+  const events = [
+    ev(1, 10, 'double', null, { amount: 2, duration_s: 60 }),
+    ev(2, 20, 'rescue', '01', { problem: 1 }), // inside: +40
+    ev(3, 80, 'rescue', '01', { problem: 2 }), // after: +20
+    ev(4, 100, 'quiet', null, { duration_s: 60 }),
+    ev(5, 120, 'sabotage', '02', { target: '01', problem: 1 }), // switched off
+    ev(6, 170, 'sabotage', '02', { target: '01', problem: 2 }), // counts
+  ];
+  const r = mysteryReplay({ teams: ['01', '02'], events, settings, atElapsed: 200 });
+  assert.equal(r.get('01').score, 100 + 40 + 20 - 10);
+  assert.equal(r.get('01').sabotagesTaken, 1);
+  assert.deepEqual(activeWindows(events, 30).map((w) => w.kind), ['double']);
+  assert.deepEqual(activeWindows(events, 120).map((w) => w.kind), ['quiet']);
+  assert.deepEqual(activeWindows(events, 165), []);
+  // Undoing the window undoes its effect.
+  const undone = events.map((e) => (e.id === 1 ? { ...e, undone: true } : e));
+  assert.equal(mysteryReplay({ teams: ['01', '02'], events: undone, settings, atElapsed: 200 }).get('01').score, 100 + 20 + 20 - 10);
+  assert.deepEqual(STAFF_EVENTS, ['supply', 'salvage', 'calm', 'double', 'quiet']);
 });
 
 test('mystery: undone events and order of simultaneous events', () => {

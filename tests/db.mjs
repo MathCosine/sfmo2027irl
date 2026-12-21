@@ -248,6 +248,30 @@ await check('undo: own recent action yes, someone else\'s no, admin anything', a
   await as(STAFF, `select mystery_act('rescue','05',null,9,'109')`);
   await refused(as(ADMIN, `select mystery_undo($1, false)`, [mine.id]), /has since used problem 9/);
 });
+await check('staff events: admins only, fair to all, sized sensibly; quiet running stops sabotage', async () => {
+  await refused(as(STAFF, `select mystery_act('supply',null,null,null,null,15,null)`), /Only an admin/);
+  await refused(as(ADMIN, `select mystery_act('supply',null,null,null,null,5000,null)`), /1 to 1000/);
+  await refused(as(ADMIN, `select mystery_act('calm',null,null,null,null,null,5)`), /10 seconds to 30 minutes/);
+  await refused(as(ADMIN, `select mystery_act('double',null,null,null,null,9,60)`), /1 to 5 times/);
+  const sup = (await asRows(ADMIN, `select mystery_act('supply',null,null,null,null,null,null) e`))[0].e;
+  assert.equal(Number(sup.amount), 15);
+  assert.equal(sup.team, null);
+  assert.equal(sup.target, null);
+  const calm = (await asRows(ADMIN, `select mystery_act('calm',null,null,null,null,null,null) e`))[0].e;
+  assert.equal(Number(calm.duration_s), 120);
+  const dbl = (await asRows(ADMIN, `select mystery_act('double',null,null,null,null,3,60) e`))[0].e;
+  assert.equal(Number(dbl.amount), 3);
+  const sal = (await asRows(ADMIN, `select mystery_act('salvage',null,null,null,null,null,null) e`))[0].e;
+  assert.equal(Number(sal.amount), 10);
+  assert.equal(sal.target, null);
+  // The clock is paused, so a quiet window covers "now" until it is undone.
+  const q = (await asRows(ADMIN, `select mystery_act('quiet',null,null,null,null,null,60) e`))[0].e;
+  await refused(as(STAFF, `select mystery_act('sabotage','06','02',20,'120')`), /Quiet running: sabotage is off for another 60 seconds/);
+  await as(STAFF, `select mystery_act('rescue','06',null,20,'120')`); // rescues still go through
+  await as(ADMIN, `select mystery_undo($1, true)`, [q.id]);
+  await as(STAFF, `select mystery_act('sabotage','06','02',21,'121')`);
+  for (const id of [calm.id, dbl.id, sal.id]) await as(ADMIN, `select mystery_undo($1, true)`, [id]);
+});
 await check('the public Mystery board carries no answers and no wrong attempts', async () => {
   const b = (await asRows(ANON, 'select mystery_board() b'))[0].b;
   const text = JSON.stringify(b);
@@ -256,7 +280,9 @@ await check('the public Mystery board carries no answers and no wrong attempts',
   assert.equal(b.teams.length, 6);
   assert.equal(Number(b.settings.md_start), 200);
   // It replays to the same standings as the portal.
-  const events = b.events.map(([id, kind, team, target, elapsed_s, problem]) => ({ id, kind, team, target, elapsed_s, problem }));
+  const events = b.events.map(([id, kind, team, target, elapsed_s, problem, amount, duration_s]) => ({ id, kind, team, target, elapsed_s, problem, amount, duration_s }));
+  assert.ok(events.some((e) => e.kind === 'supply' && Number(e.amount) === 15), 'staff events carry their size');
+  assert.ok(!events.some((e) => e.kind === 'quiet'), 'undone events are not shown');
   const rows = mysteryStandings({ teams: b.teams.map(([team, name]) => ({ team, name })), events, settings: b.settings, atElapsed: 2 });
   assert.equal(rows.length, 6);
 });

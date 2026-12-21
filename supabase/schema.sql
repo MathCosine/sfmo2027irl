@@ -1,0 +1,574 @@
+-- =============================================================================
+-- SFMO 2027 grading portal: database schema.
+--
+-- Paste the whole file into Supabase -> SQL Editor -> Run. Safe to re-run: it
+-- creates what is missing and replaces functions and policies in place, and it
+-- never deletes contest data.
+--
+-- Space: a whole contest is well under 1 MB (one row per answer sheet, one per
+-- guts set, one per Mystery Dive action; answers are text arrays). The free
+-- tier's 500 MB is not a constraint.
+-- =============================================================================
+
+create extension if not exists pgcrypto;
+
+-- -----------------------------------------------------------------------------
+-- Settings (one row). Admins edit these in the portal.
+-- -----------------------------------------------------------------------------
+create table if not exists settings (
+  id                  smallint primary key default 1 check (id = 1),
+  contest_name        text     not null default 'SFMO 2027',
+  staff_email         text     not null default 'staff@sfmo.local',
+  admin_email         text     not null default 'admin@sfmo.local',
+  individual_problems smallint not null default 20,
+  guts_sets           smallint not null default 6,
+  guts_per_set        smallint not null default 4,
+  guts_points         numeric[] not null default '{1,2,3,4,5,6}',
+  freeze_minutes      smallint not null default 10,
+  freeze_mode         text     not null default 'auto' check (freeze_mode in ('auto', 'frozen', 'live')),
+  guts_snapshot       jsonb,                -- what the public board shows while frozen
+  guts_frozen_at      timestamptz,
+  md_problems         smallint not null default 30,
+  md_start            numeric  not null default 200,
+  md_decay            numeric  not null default 0.01,
+  md_rescue           numeric  not null default 20,
+  md_sabotage         numeric  not null default 10,
+  md_nuke             numeric  not null default 100,
+  md_salvage          numeric  not null default 10,
+  w_individual        numeric  not null default 3,
+  w_guts              numeric  not null default 1,
+  w_mystery           numeric  not null default 1,
+  best_of             smallint not null default 3,
+  updated_at          timestamptz not null default now()
+);
+insert into settings (id) values (1) on conflict (id) do nothing;
+
+-- -----------------------------------------------------------------------------
+-- Round clocks. Elapsed time is the truth and only moves forward:
+--   elapsed = elapsed_before + (running ? now - started_at : 0), capped at duration
+-- "+1 minute" lengthens the round rather than winding time back, so Mystery
+-- Dive actions stay in order.
+-- -----------------------------------------------------------------------------
+create table if not exists clocks (
+  round          text primary key check (round in ('guts', 'mystery')),
+  duration_s     integer not null,
+  running        boolean not null default false,
+  started_at     timestamptz,
+  elapsed_before numeric  not null default 0,
+  updated_at     timestamptz not null default now()
+);
+insert into clocks (round, duration_s) values ('guts', 3600), ('mystery', 2700)
+on conflict (round) do nothing;
+
+-- -----------------------------------------------------------------------------
+-- Answer key. Text, so fractions and radicals work; "|" separates accepted
+-- alternatives. Guts point values live in settings.guts_points.
+-- -----------------------------------------------------------------------------
+create table if not exists answer_key (
+  round      text     not null check (round in ('individual', 'guts', 'mystery')),
+  problem    smallint not null check (problem >= 1),
+  answer     text,
+  updated_at timestamptz not null default now(),
+  primary key (round, problem)
+);
+
+-- -----------------------------------------------------------------------------
+-- Roster: teams "07" and students "07A".
+-- -----------------------------------------------------------------------------
+create table if not exists teams (
+  team      text primary key check (team ~ '^\d{2,3}$'),
+  name      text not null default '',
+  dq        boolean not null default false,
+  dq_reason text not null default ''
+);
+
+create table if not exists students (
+  id        text primary key check (id ~ '^\d{2,3}[A-D]$'),
+  team      text not null,
+  name      text not null default '',
+  dq        boolean not null default false,
+  dq_reason text not null default ''
+);
+
+-- -----------------------------------------------------------------------------
+-- Results.
+-- -----------------------------------------------------------------------------
+create table if not exists sheets (
+  id         text primary key check (id ~ '^\d{2,3}[A-D]$'),
+  team       text not null,
+  answers    text[] not null default '{}',
+  entered_by text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists guts_sets (
+  team       text     not null check (team ~ '^\d{2,3}$'),
+  set_no     smallint not null check (set_no >= 1),
+  answers    text[]   not null default '{}',
+  entered_by text     not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (team, set_no)
+);
+
+create table if not exists mystery_events (
+  id         bigint generated always as identity primary key,
+  kind       text not null check (kind in ('rescue', 'sabotage', 'wrong', 'nuke', 'salvage')),
+  team       text,              -- the team that solved (rescue, sabotage, wrong)
+  target     text,              -- the team hit (sabotage, nuke) or salvaged
+  problem    smallint,
+  answer     text,
+  elapsed_s  numeric(8, 2) not null,  -- round-clock second, stamped by the server
+  entered_by text not null default '',
+  created_at timestamptz not null default now(),
+  undone     boolean not null default false,
+  undone_by  text not null default ''
+);
+
+-- -----------------------------------------------------------------------------
+-- Coordination: sheet locks and who is signed in.
+-- -----------------------------------------------------------------------------
+create table if not exists claims (
+  scope      text not null,   -- 'ind' | 'guts'
+  ref        text not null,   -- '07A' | '07:3'
+  client_id  text not null,
+  holder     text not null,
+  claimed_at timestamptz not null default now(),
+  primary key (scope, ref)
+);
+
+create table if not exists graders (
+  client_id text primary key,
+  name      text not null,
+  admin     boolean not null default false,
+  last_seen timestamptz not null default now()
+);
+
+-- updated_at on every write
+create or replace function touch_updated_at() returns trigger
+language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end $$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['settings', 'clocks', 'answer_key', 'sheets', 'guts_sets'] loop
+    execute format('drop trigger if exists %I_touch on %I', t, t);
+    execute format('create trigger %I_touch before update on %I for each row execute function touch_updated_at()', t, t);
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Who is who. Only the two shared accounts count as staff: an account anybody
+-- else creates (if sign-up were left on) is signed in but sees nothing.
+-- -----------------------------------------------------------------------------
+create or replace function jwt_email() returns text
+language sql stable as $$
+  select lower(nullif(current_setting('request.jwt.claims', true), '')::json ->> 'email')
+$$;
+
+create or replace function is_admin() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from settings s where s.id = 1 and lower(s.admin_email) = jwt_email())
+$$;
+
+create or replace function is_staff() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from settings s
+     where s.id = 1 and jwt_email() in (lower(s.staff_email), lower(s.admin_email))
+  )
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Answer matching: the same rules as normAnswer() in assets/scoring.js.
+-- tests/db.mjs checks the two agree case by case.
+-- -----------------------------------------------------------------------------
+create or replace function norm_answer(raw text) returns text
+language plpgsql immutable as $$
+declare
+  s text := lower(coalesce(raw, ''));
+  neg boolean;
+  ip text;
+  fp text;
+  outp text;
+begin
+  s := regexp_replace(s, '[\s$]+', '', 'g');
+  s := translate(s, U&'\2212\2013\2014', '---');
+  s := regexp_replace(s, '^\+', '');
+  if s ~ '^-?\d+$' then
+    neg := left(s, 1) = '-';
+    ip := regexp_replace(regexp_replace(s, '^-', ''), '^0+(?=\d)', '');
+    if ip = '0' then return '0'; end if;
+    return case when neg then '-' else '' end || ip;
+  end if;
+  if s ~ '^-?\d*\.\d+$' then
+    neg := left(s, 1) = '-';
+    s := regexp_replace(s, '^-', '');
+    ip := regexp_replace(split_part(s, '.', 1), '^0+(?=\d)', '');
+    if ip = '' then ip := '0'; end if;
+    fp := regexp_replace(split_part(s, '.', 2), '0+$', '');
+    outp := case when fp = '' then ip else ip || '.' || fp end;
+    if outp = '0' then return '0'; end if;
+    return case when neg then '-' else '' end || outp;
+  end if;
+  return s;
+end $$;
+
+create or replace function answer_right(given text, key text) returns boolean
+language sql immutable as $$
+  select norm_answer(given) <> ''
+     and key is not null
+     and norm_answer(given) = any (
+           select norm_answer(k) from unnest(string_to_array(key, '|')) k where norm_answer(k) <> '')
+$$;
+
+create or replace function clock_elapsed(c clocks, at timestamptz default now()) returns numeric
+language sql stable as $$
+  select least(c.duration_s::numeric, greatest(0,
+    c.elapsed_before + case when c.running and c.started_at is not null
+                            then extract(epoch from (at - c.started_at)) else 0 end))
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Clock control (admins).
+--   start | pause | reset | add (seconds, may be negative) | length (seconds)
+-- -----------------------------------------------------------------------------
+create or replace function clock_action(p_round text, p_action text, p_value numeric default 0)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  c clocks;
+  e numeric;
+begin
+  if not is_admin() then raise exception 'Only an admin can run the clock.' using errcode = '42501'; end if;
+  select * into c from clocks where round = p_round for update;
+  if not found then raise exception 'No clock called %', p_round; end if;
+  e := clock_elapsed(c);
+  if p_action = 'start' then
+    if e < c.duration_s and not c.running then
+      update clocks set running = true, started_at = now(), elapsed_before = e where round = p_round;
+    end if;
+  elsif p_action = 'pause' then
+    update clocks set running = false, started_at = null, elapsed_before = e where round = p_round;
+  elsif p_action = 'reset' then
+    update clocks set running = false, started_at = null, elapsed_before = 0 where round = p_round;
+    if p_round = 'guts' then
+      update settings set freeze_mode = 'auto', guts_snapshot = null, guts_frozen_at = null where id = 1;
+    end if;
+  elsif p_action = 'add' then
+    update clocks set duration_s = greatest(ceil(e)::int, duration_s + p_value::int) where round = p_round;
+  elsif p_action = 'length' then
+    update clocks set duration_s = greatest(ceil(e)::int, greatest(60, p_value::int)) where round = p_round;
+  else
+    raise exception 'Unknown clock action %', p_action;
+  end if;
+  select * into c from clocks where round = p_round;
+  return jsonb_build_object('now', now(), 'clock', to_jsonb(c));
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Sheet locks. Returns null when you hold it, otherwise the holder's name.
+-- One statement, so twenty people opening the same sheet at once get exactly
+-- one winner.
+-- -----------------------------------------------------------------------------
+create or replace function claim_sheet(p_scope text, p_ref text, p_client text, p_holder text, p_ttl int default 120)
+returns text language plpgsql security invoker as $$
+declare
+  got text;
+  who text;
+begin
+  insert into claims (scope, ref, client_id, holder, claimed_at)
+  values (p_scope, p_ref, p_client, p_holder, now())
+  on conflict (scope, ref) do update
+     set client_id = excluded.client_id, holder = excluded.holder, claimed_at = now()
+   where claims.client_id = excluded.client_id
+      or claims.claimed_at < now() - make_interval(secs => p_ttl)
+  returning client_id into got;
+  if got is not null then return null; end if;
+  select holder into who from claims where scope = p_scope and ref = p_ref;
+  return coalesce(who, 'someone');
+end $$;
+
+create or replace function release_sheet(p_scope text, p_ref text, p_client text)
+returns void language sql security invoker as $$
+  delete from claims where scope = p_scope and ref = p_ref and client_id = p_client
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Mystery Dive actions. The only way in: it stamps the round clock, re-checks
+-- the answer against the key, and refuses a problem the team already cashed in.
+--   rescue / sabotage / wrong: any staff;  nuke / salvage: admins.
+-- -----------------------------------------------------------------------------
+create or replace function mystery_act(
+  p_kind text, p_team text, p_target text, p_problem int, p_answer text, p_by text)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  c clocks;
+  s settings;
+  k text;
+  ev mystery_events;
+begin
+  if not is_staff() then raise exception 'Sign in first.' using errcode = '42501'; end if;
+  if p_kind in ('nuke', 'salvage') and not is_admin() then
+    raise exception 'Only an admin can % a team.', p_kind using errcode = '42501';
+  end if;
+  if p_kind not in ('rescue', 'sabotage', 'wrong', 'nuke', 'salvage') then
+    raise exception 'Unknown action %', p_kind;
+  end if;
+  select * into s from settings where id = 1;
+
+  if p_kind in ('rescue', 'sabotage', 'wrong') then
+    if not exists (select 1 from teams where team = p_team) then
+      raise exception 'Team % is not on the team list.', p_team using errcode = 'P0001';
+    end if;
+    if p_problem is null or p_problem < 1 or p_problem > s.md_problems then
+      raise exception 'Problem must be 1 to %.', s.md_problems using errcode = 'P0001';
+    end if;
+    -- One action per team at a time, so two proctors cannot cash in the same
+    -- problem for the same team in the same instant.
+    perform pg_advisory_xact_lock(hashtext('mystery:' || p_team));
+    select answer into k from answer_key where round = 'mystery' and problem = p_problem;
+    if p_kind <> 'wrong' then
+      if not answer_right(p_answer, k) then
+        raise exception 'That answer does not match the key for problem %.', p_problem using errcode = 'P0001';
+      end if;
+      if exists (select 1 from mystery_events
+                  where team = p_team and problem = p_problem and kind in ('rescue', 'sabotage') and not undone) then
+        raise exception 'Team % already used problem %.', p_team, p_problem using errcode = 'P0001';
+      end if;
+    end if;
+  end if;
+
+  if p_kind in ('sabotage', 'nuke', 'salvage') then
+    if not exists (select 1 from teams where team = p_target) then
+      raise exception 'Team % is not on the team list.', p_target using errcode = 'P0001';
+    end if;
+    if p_kind = 'sabotage' and p_target = p_team then
+      raise exception 'A team cannot sabotage itself.' using errcode = 'P0001';
+    end if;
+  end if;
+
+  select * into c from clocks where round = 'mystery';
+  insert into mystery_events (kind, team, target, problem, answer, elapsed_s, entered_by)
+  values (p_kind,
+          case when p_kind in ('nuke', 'salvage') then null else p_team end,
+          case when p_kind in ('sabotage', 'nuke', 'salvage') then p_target else null end,
+          case when p_kind in ('nuke', 'salvage') then null else p_problem end,
+          case when p_kind in ('nuke', 'salvage') then null else left(p_answer, 100) end,
+          round(clock_elapsed(c), 2),
+          left(coalesce(p_by, ''), 60))
+  returning * into ev;
+  return to_jsonb(ev);
+end $$;
+
+-- Undo (or redo) an action. Staff may undo their own within 10 minutes;
+-- admins may undo or restore anything.
+create or replace function mystery_undo(p_id bigint, p_undone boolean, p_by text)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare ev mystery_events;
+begin
+  if not is_staff() then raise exception 'Sign in first.' using errcode = '42501'; end if;
+  select * into ev from mystery_events where id = p_id for update;
+  if not found then raise exception 'No such action.'; end if;
+  if not is_admin() then
+    if not p_undone then raise exception 'Only an admin can restore an action.' using errcode = '42501'; end if;
+    if lower(ev.entered_by) <> lower(coalesce(p_by, '')) or ev.created_at < now() - interval '10 minutes' then
+      raise exception 'Ask an admin to undo this one.' using errcode = '42501';
+    end if;
+  end if;
+  if p_undone = false and ev.kind in ('rescue', 'sabotage') and exists (
+       select 1 from mystery_events where id <> p_id and team = ev.team and problem = ev.problem
+          and kind in ('rescue', 'sabotage') and not undone) then
+    raise exception 'Team % has since used problem % again.', ev.team, ev.problem using errcode = 'P0001';
+  end if;
+  update mystery_events set undone = p_undone, undone_by = left(coalesce(p_by, ''), 60)
+   where id = p_id returning * into ev;
+  return to_jsonb(ev);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Public boards. No sign-in; they return team numbers, names and scores only,
+-- never an answer or the key.
+-- -----------------------------------------------------------------------------
+create or replace function guts_live_rows() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  with s as (select * from settings where id = 1),
+  per_set as (
+    select g.team, g.set_no,
+           coalesce((select s.guts_points[g.set_no] from s), 0) as pts,
+           (select count(*) from generate_series(1, (select guts_per_set from s)) i
+             where answer_right(g.answers[i],
+                     (select answer from answer_key
+                       where round = 'guts'
+                         and problem = (g.set_no - 1) * (select guts_per_set from s) + i))) as correct
+      from guts_sets g
+     where g.set_no <= (select guts_sets from s)
+  ),
+  agg as (
+    select team, sum(pts * correct) as score, sum(correct)::int as solved,
+           sum(1 << (set_no - 1))::int as mask
+      from per_set group by team
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'team', t.team, 'name', t.name,
+           'score', coalesce(a.score, 0), 'solved', coalesce(a.solved, 0), 'mask', coalesce(a.mask, 0))
+         order by t.team), '[]'::jsonb)
+    from teams t left join agg a on a.team = t.team
+   where not t.dq
+$$;
+
+create or replace function guts_board() returns jsonb
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+declare
+  s settings;
+  c clocks;
+  e numeric;
+  should boolean;
+begin
+  select * into s from settings where id = 1;
+  select * into c from clocks where round = 'guts';
+  e := clock_elapsed(c);
+  should := s.freeze_mode = 'frozen'
+         or (s.freeze_mode = 'auto' and e > 0 and c.duration_s - e <= s.freeze_minutes * 60);
+  if should and s.guts_snapshot is null then
+    perform pg_advisory_xact_lock(hashtext('guts_board'));
+    select * into s from settings where id = 1;
+    if s.guts_snapshot is null then
+      update settings set guts_snapshot = guts_live_rows(), guts_frozen_at = now() where id = 1
+      returning * into s;
+    end if;
+  elsif not should and s.guts_snapshot is not null then
+    update settings set guts_snapshot = null, guts_frozen_at = null where id = 1 returning * into s;
+  end if;
+  return jsonb_build_object(
+    'now', now(),
+    'contest', s.contest_name,
+    'clock', jsonb_build_object('duration_s', c.duration_s, 'running', c.running,
+                                'started_at', c.started_at, 'elapsed_before', c.elapsed_before),
+    'sets', s.guts_sets,
+    'frozen', should,
+    'frozen_at', s.guts_frozen_at,
+    'rows', case when should then s.guts_snapshot else guts_live_rows() end);
+end $$;
+
+create or replace function mystery_board() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object(
+    'now', now(),
+    'contest', s.contest_name,
+    'clock', (select jsonb_build_object('duration_s', duration_s, 'running', running,
+                                        'started_at', started_at, 'elapsed_before', elapsed_before)
+                from clocks where round = 'mystery'),
+    'settings', jsonb_build_object('md_start', s.md_start, 'md_decay', s.md_decay, 'md_rescue', s.md_rescue,
+                                   'md_sabotage', s.md_sabotage, 'md_nuke', s.md_nuke, 'md_salvage', s.md_salvage),
+    'teams', coalesce((select jsonb_agg(jsonb_build_array(team, name) order by team) from teams where not dq), '[]'),
+    -- [id, kind, team, target, elapsed_s, problem]; wrong answers are not shown
+    'events', coalesce((select jsonb_agg(jsonb_build_array(id, kind, team, target, elapsed_s, problem) order by id)
+                          from mystery_events where not undone and kind <> 'wrong'), '[]'))
+  from settings s where s.id = 1
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Clearing a rehearsal (admins). Keeps the key, settings, teams and students.
+-- -----------------------------------------------------------------------------
+create or replace function clear_results() returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not is_admin() then raise exception 'Only an admin can clear results.' using errcode = '42501'; end if;
+  delete from sheets where true;
+  delete from guts_sets where true;
+  delete from mystery_events where true;
+  delete from claims where true;
+  update clocks set running = false, started_at = null, elapsed_before = 0 where true;
+  update settings set freeze_mode = 'auto', guts_snapshot = null, guts_frozen_at = null where id = 1;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Permissions.
+-- -----------------------------------------------------------------------------
+grant usage on schema public to anon, authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['settings', 'clocks', 'answer_key', 'teams', 'students',
+                           'sheets', 'guts_sets', 'mystery_events', 'claims', 'graders'] loop
+    execute format('revoke all on table %I from anon, authenticated', t);
+    execute format('grant select, insert, update, delete on table %I to authenticated', t);
+    execute format('alter table %I enable row level security', t);
+    execute format('drop policy if exists staff_read on %I', t);
+    execute format('drop policy if exists staff_write on %I', t);
+    execute format('drop policy if exists admin_write on %I', t);
+    execute format('create policy staff_read on %I for select to authenticated using (is_staff())', t);
+  end loop;
+  -- What graders write.
+  foreach t in array array['sheets', 'guts_sets', 'claims', 'graders'] loop
+    execute format('create policy staff_write on %I for all to authenticated using (is_staff()) with check (is_staff())', t);
+  end loop;
+  -- What only admins write. (Clocks and Mystery Dive go through functions.)
+  foreach t in array array['settings', 'answer_key', 'teams', 'students'] loop
+    execute format('create policy admin_write on %I for all to authenticated using (is_admin()) with check (is_admin())', t);
+  end loop;
+end $$;
+
+-- Mystery Dive actions and the clocks are written only by the functions above.
+revoke insert, update, delete on table mystery_events, clocks from authenticated;
+grant usage on sequence mystery_events_id_seq to authenticated;
+
+do $$
+declare fn text;
+begin
+  foreach fn in array array[
+    'jwt_email()', 'is_admin()', 'is_staff()', 'clock_action(text, text, numeric)',
+    'claim_sheet(text, text, text, text, int)', 'release_sheet(text, text, text)',
+    'mystery_act(text, text, text, int, text, text)', 'mystery_undo(bigint, boolean, text)',
+    'clear_results()', 'clock_elapsed(clocks, timestamptz)'
+  ] loop
+    execute format('revoke all on function %s from public, anon', fn);
+    execute format('grant execute on function %s to authenticated', fn);
+  end loop;
+  -- Only the board function calls this one.
+  revoke all on function guts_live_rows() from public, anon, authenticated;
+  -- Pin every helper's search path (Supabase security advisor, lint 0011).
+  foreach fn in array array[
+    'touch_updated_at()', 'jwt_email()', 'norm_answer(text)', 'answer_right(text, text)',
+    'clock_elapsed(clocks, timestamptz)', 'claim_sheet(text, text, text, text, int)',
+    'release_sheet(text, text, text)'
+  ] loop
+    execute format('alter function %s set search_path = public, pg_temp', fn);
+  end loop;
+  foreach fn in array array['guts_board()', 'mystery_board()'] loop
+    execute format('revoke all on function %s from public', fn);
+    execute format('grant execute on function %s to anon, authenticated', fn);
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Realtime: every open portal hears changes to these. Locks and presence are
+-- left out on purpose; they are read on demand, which keeps the room well
+-- inside the free tier's 100 messages a second.
+-- -----------------------------------------------------------------------------
+do $$
+declare t text;
+begin
+  if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    create publication supabase_realtime;
+  end if;
+  foreach t in array array['settings', 'clocks', 'answer_key', 'teams', 'students',
+                           'sheets', 'guts_sets', 'mystery_events'] loop
+    if not exists (select 1 from pg_publication_tables
+                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table %I', t);
+    end if;
+  end loop;
+end $$;
+
+-- Blank answer key rows, so admins edit rather than insert.
+insert into answer_key (round, problem)
+select 'individual', g from generate_series(1, 20) g on conflict do nothing;
+insert into answer_key (round, problem)
+select 'guts', g from generate_series(1, 24) g on conflict do nothing;
+insert into answer_key (round, problem)
+select 'mystery', g from generate_series(1, 30) g on conflict do nothing;

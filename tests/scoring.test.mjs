@@ -1,0 +1,344 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import {
+  normTeam, parseStudentId, normAnswer, markAnswer, keyAlternatives, indexKey, keyGaps,
+  rankRows, ordinal, gradeSheet, individualStandings, teamIndividualScores,
+  gutsProblemNumber, gutsMaxPoints, gradeGutsSet, gutsStandings,
+  clockElapsed, clockRemaining, clockPhase, formatClock, gutsShouldFreeze,
+  mysteryReplay, mysteryStandings, mysteryCheck, combinedStandings,
+  parseCsv, toCsv, parseRoster, rememberName, withDefaults, DEFAULT_SETTINGS,
+} from '../assets/scoring.js';
+
+import { NORM_CASES } from './cases.mjs';
+
+test('normAnswer forgives formatting, not mathematics', () => {
+  for (const [input, out] of NORM_CASES) assert.equal(normAnswer(input), out, JSON.stringify(input));
+  assert.notEqual(normAnswer('3/4'), normAnswer('0.75'));
+  assert.equal(normAnswer(null), '');
+});
+
+test('markAnswer: blank, unkeyed, right, wrong, alternatives', () => {
+  assert.equal(markAnswer('', '5'), 'blank');
+  assert.equal(markAnswer('5', null), 'nokey');
+  assert.equal(markAnswer('5', ''), 'nokey');
+  assert.equal(markAnswer('05', '5'), 'right');
+  assert.equal(markAnswer('0', '0'), 'right', 'zero is a real answer');
+  assert.equal(markAnswer('6', '5'), 'wrong');
+  assert.equal(markAnswer('0.75', '3/4 | 0.75'), 'right');
+  assert.deepEqual(keyAlternatives('3/4|0.75| '), ['3/4', '0.75']);
+});
+
+test('IDs: teams and students', () => {
+  assert.equal(normTeam('7'), '07');
+  assert.equal(normTeam(' 07 '), '07');
+  assert.equal(normTeam('112'), '112');
+  assert.equal(normTeam('0'), null);
+  assert.equal(normTeam('7A'), null);
+  assert.deepEqual(parseStudentId('7a'), { id: '07A', team: '07', member: 'A' });
+  assert.deepEqual(parseStudentId(' 12 d '), { id: '12D', team: '12', member: 'D' });
+  assert.equal(parseStudentId('07E'), null);
+  assert.equal(parseStudentId('A011'), null);
+  assert.equal(parseStudentId('07'), null);
+});
+
+test('indexKey and keyGaps', () => {
+  const k = indexKey([
+    { round: 'individual', problem: 2, answer: '5' },
+    { round: 'guts', problem: 1, answer: '7' },
+    { round: 'mystery', problem: 3, answer: '' },
+    { round: 'bogus', problem: 1, answer: '1' },
+  ]);
+  assert.equal(k.individual[1], '5');
+  assert.equal(k.guts[0], '7');
+  assert.deepEqual(keyGaps(k.individual, 3), [1, 3]);
+  assert.deepEqual(keyGaps(k.mystery, 3), [1, 2, 3]);
+});
+
+test('ranking shares places on ties', () => {
+  const rows = rankRows([{ score: 20 }, { score: 20 }, { score: 18 }, { score: 17 }, { score: 17 }, { score: 3 }]);
+  assert.deepEqual(rows.map((r) => r.place), [1, 1, 3, 4, 4, 6]);
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 101].map(ordinal),
+    ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '101st']);
+});
+
+const key20 = Array.from({ length: 20 }, (_, i) => String(i + 1));
+
+test('gradeSheet counts right answers only', () => {
+  const answers = key20.slice();
+  answers[0] = '';
+  answers[1] = '99';
+  const r = gradeSheet(answers, key20, 20);
+  assert.equal(r.score, 18);
+  assert.equal(r.marks[0], 'blank');
+  assert.equal(r.marks[1], 'wrong');
+  assert.equal(gradeSheet([], key20, 20).score, 0);
+  assert.equal(gradeSheet(key20, [], 20).score, 0, 'no key, no points');
+});
+
+test('individual standings and best three of four', () => {
+  const key = { individual: key20, guts: [], mystery: [] };
+  const sheet = (id, n) => ({ id, team: id.slice(0, 2), answers: key20.map((a, i) => (i < n ? a : '')) });
+  const sheets = [sheet('01A', 20), sheet('01B', 5), sheet('01C', 15), sheet('01D', 18), sheet('02A', 20), sheet('02B', 1)];
+  const students = [{ id: '01A', name: 'Ada' }, { id: '02B', name: 'Bo', dq: true }];
+  const rows = individualStandings({ sheets, students, teams: [], key, settings: {} });
+  assert.deepEqual(rows.map((r) => [r.id, r.place]),
+    [['01A', 1], ['02A', 1], ['01D', 3], ['01C', 4], ['01B', 5], ['02B', null]]);
+  assert.equal(rows[0].name, 'Ada');
+  assert.equal(rows.find((r) => r.id === '02A').onRoster, false);
+  const teams = teamIndividualScores(rows, {});
+  assert.deepEqual(teams.get('01'), { score: 53, counted: ['01A', '01D', '01C'] });
+  assert.deepEqual(teams.get('02'), { score: 20, counted: ['02A'] }, 'a disqualified member never counts');
+  const dqTeam = individualStandings({ sheets, students: [], teams: [{ team: '01', dq: true }], key, settings: {} });
+  assert.ok(dqTeam.filter((r) => r.team === '01').every((r) => r.dq && r.place === null));
+});
+
+test('guts: problem numbers, points and standings', () => {
+  const s = withDefaults({});
+  assert.equal(s.guts_sets, 6);
+  assert.equal(gutsProblemNumber(1, 0, s), 1);
+  assert.equal(gutsProblemNumber(6, 3, s), 24);
+  assert.equal(gutsMaxPoints(s), 4 * (1 + 2 + 3 + 4 + 5 + 6));
+  const gk = Array.from({ length: 24 }, (_, i) => String(100 + i));
+  const r = gradeGutsSet(['112', '113', 'x', ''], 4, gk, s);
+  assert.deepEqual(r, { points: 8, correct: 2, marks: ['right', 'right', 'wrong', 'blank'] });
+  const rows = gutsStandings({
+    teams: [{ team: '01', name: 'Kelp' }, { team: '02' }, { team: '03', dq: true }],
+    gutsSets: [
+      { team: '01', set_no: 1, answers: ['100', '101', '102', '103'] },
+      { team: '01', set_no: 2, answers: ['', '', '', ''] },
+      { team: '02', set_no: 1, answers: ['100', '0', '0', '0'] },
+      { team: '03', set_no: 6, answers: ['120', '121', '122', '123'] },
+      { team: '04', set_no: 9, answers: ['1', '1', '1', '1'] },
+    ],
+    key: { guts: gk }, settings: s,
+  });
+  const t1 = rows.find((x) => x.team === '01');
+  assert.equal(t1.score, 4);
+  assert.deepEqual(t1.sets, [true, true, false, false, false, false], 'an all-blank set is still handed in');
+  assert.equal(rows.find((x) => x.team === '03').place, null);
+  assert.equal(rows[0].team, '01');
+  assert.equal(rows.find((x) => x.team === '04'), undefined, 'a set number out of range is ignored');
+  // Changed point values re-score everything.
+  const s2 = withDefaults({ guts_points: [10, 2, 3, 4, 5, 6] });
+  assert.equal(gutsStandings({ teams: [], gutsSets: [{ team: '01', set_no: 1, answers: ['100', '', '', ''] }], key: { guts: gk }, settings: s2 })[0].score, 10);
+});
+
+test('withDefaults pads guts points to the set count', () => {
+  assert.deepEqual(withDefaults({ guts_sets: 7, guts_points: [5] }).guts_points, [5, 2, 3, 4, 5, 6, 7]);
+  assert.equal(withDefaults({ md_start: null }).md_start, DEFAULT_SETTINGS.md_start);
+});
+
+test('clocks', () => {
+  const t0 = Date.parse('2027-01-16T20:00:00Z');
+  const running = { duration_s: 3600, running: true, started_at: new Date(t0).toISOString(), elapsed_before: 100 };
+  assert.equal(clockElapsed(running, t0 + 60000), 160);
+  assert.equal(clockRemaining(running, t0 + 60000), 3440);
+  assert.equal(clockElapsed(running, t0 + 99e6), 3600, 'never past the end');
+  assert.equal(clockPhase(running, t0), 'running');
+  assert.equal(clockPhase(running, t0 + 99e6), 'over');
+  assert.equal(clockPhase({ duration_s: 60, running: false, elapsed_before: 0 }), 'idle');
+  assert.equal(clockPhase({ duration_s: 60, running: false, elapsed_before: 5 }), 'paused');
+  assert.equal(clockElapsed(null), 0);
+  assert.equal(formatClock(3599.2), '1:00:00');
+  assert.equal(formatClock(61), '1:01');
+  assert.equal(formatClock(-5), '0:00');
+  assert.equal(formatClock(3725), '1:02:05');
+});
+
+test('guts freeze: auto, forced, revealed', () => {
+  const s = { freeze_minutes: 10 };
+  const c = (elapsed) => ({ duration_s: 3600, running: false, elapsed_before: elapsed });
+  assert.equal(gutsShouldFreeze(c(0), s), false, 'not before the round starts');
+  assert.equal(gutsShouldFreeze(c(2999), s), false);
+  assert.equal(gutsShouldFreeze(c(3000), s), true);
+  assert.equal(gutsShouldFreeze(c(3600), s), true, 'stays frozen after time until revealed');
+  assert.equal(gutsShouldFreeze(c(3600), { ...s, freeze_mode: 'live' }), false);
+  assert.equal(gutsShouldFreeze(c(0), { ...s, freeze_mode: 'frozen' }), true);
+});
+
+// ---------------------------------------------------------------------------
+// Mystery Dive
+// ---------------------------------------------------------------------------
+
+const ev = (id, elapsed_s, kind, team, extra = {}) => ({ id, elapsed_s, kind, team, ...extra });
+
+test('mystery: subs sink at the decay rate', () => {
+  const st = mysteryReplay({ teams: [{ team: '01' }], events: [], settings: {}, atElapsed: 100 }).get('01');
+  assert.ok(Math.abs(st.score - 199) < 1e-9);
+  assert.equal(st.sunk, false);
+  const s0 = mysteryReplay({ teams: ['01'], events: [], settings: {}, atElapsed: 0 }).get('01');
+  assert.equal(s0.score, 200);
+});
+
+test('mystery: rescue, sabotage, nuke and their timing', () => {
+  const events = [
+    ev(1, 50, 'rescue', '01', { problem: 1 }),
+    ev(2, 60, 'sabotage', '02', { target: '01', problem: 3 }),
+    ev(3, 70, 'nuke', null, { target: '02' }),
+    ev(4, 80, 'wrong', '02', { problem: 4 }),
+  ];
+  const r = mysteryReplay({ teams: ['01', '02'], events, settings: {}, atElapsed: 100 });
+  assert.ok(Math.abs(r.get('01').score - (200 - 1 + 20 - 10)) < 1e-9);
+  assert.ok(Math.abs(r.get('02').score - (200 - 1 - 100)) < 1e-9);
+  assert.deepEqual([...r.get('02').solved], [3]);
+  assert.equal(r.get('01').sabotagesTaken, 1);
+  // Before the events happened, they have not happened.
+  const early = mysteryReplay({ teams: ['01', '02'], events, settings: {}, atElapsed: 55 });
+  assert.ok(Math.abs(early.get('01').score - (200 - 0.55 + 20)) < 1e-9);
+  assert.ok(Math.abs(early.get('02').score - (200 - 0.55)) < 1e-9);
+});
+
+test('mystery: Rock Bottom is final, except for a salvage', () => {
+  const settings = { md_start: 15, md_decay: 0.01 };
+  const events = [
+    ev(1, 10, 'sabotage', '02', { target: '01', problem: 1 }), // 01: 14.9 - 10 = 4.9
+    ev(2, 20, 'sabotage', '03', { target: '01', problem: 1 }), // 01: 4.8 - 10 -> Rock Bottom
+    ev(3, 30, 'rescue', '01', { problem: 2 }), // no effect
+    ev(4, 40, 'sabotage', '01', { target: '02', problem: 3 }), // a sunk team can still sabotage
+  ];
+  const r = mysteryReplay({ teams: ['01', '02', '03'], events, settings, atElapsed: 100 });
+  assert.equal(r.get('01').score, 0);
+  assert.equal(r.get('01').sunk, true);
+  assert.equal(r.get('01').sunkAt, 20);
+  assert.ok(Math.abs(r.get('02').score - (15 - 1 - 10)) < 1e-9);
+  const rows = mysteryStandings({ teams: [{ team: '01' }, { team: '02' }, { team: '03' }], events, settings, atElapsed: 100 });
+  assert.equal(rows.find((x) => x.team === '01').score, 0);
+  // Salvage brings it back at exactly md_salvage, and it sinks again from there.
+  const saved = mysteryReplay({ teams: ['01'], events: [...events, ev(5, 50, 'salvage', null, { target: '01' })], settings, atElapsed: 60 });
+  assert.ok(Math.abs(saved.get('01').score - 9.9) < 1e-9);
+  assert.equal(saved.get('01').sunk, false);
+});
+
+test('mystery: sinking by decay alone, at the right moment', () => {
+  const r = mysteryReplay({ teams: ['01'], events: [], settings: { md_start: 1, md_decay: 0.01 }, atElapsed: 500 }).get('01');
+  assert.equal(r.sunk, true);
+  assert.ok(Math.abs(r.sunkAt - 100) < 1e-9);
+  // A rescue after the sub has decayed to the bottom does nothing.
+  const late = mysteryReplay({ teams: ['01'], events: [ev(1, 150, 'rescue', '01', { problem: 1 })], settings: { md_start: 1 }, atElapsed: 500 }).get('01');
+  assert.equal(late.score, 0);
+});
+
+test('mystery: undone events and order of simultaneous events', () => {
+  const settings = { md_start: 15, md_decay: 0 };
+  const events = [
+    ev(2, 10, 'rescue', '01', { problem: 2 }),
+    ev(1, 10, 'sabotage', '02', { target: '01', problem: 1 }),
+    ev(3, 10, 'sabotage', '02', { target: '01', problem: 1, undone: true }),
+  ];
+  // id 1 first: 15 - 10 = 5, then +20 = 25. The undone hit is ignored.
+  assert.equal(mysteryReplay({ teams: ['01'], events, settings, atElapsed: 10 }).get('01').score, 25);
+});
+
+test('mystery: standings, ties and disqualification', () => {
+  const rows = mysteryStandings({
+    teams: [{ team: '01', name: 'A' }, { team: '02' }, { team: '03', dq: true }],
+    events: [ev(1, 0, 'rescue', '03', { problem: 1 })],
+    settings: { md_decay: 0 }, atElapsed: 0,
+  });
+  assert.deepEqual(rows.map((r) => [r.team, r.place, r.score]), [['01', 1, 200], ['02', 1, 200], ['03', null, 220]]);
+});
+
+test('mysteryCheck: what a proctor may do', () => {
+  const key = { mystery: ['5', '7'] };
+  const base = { teams: ['01'], events: [ev(1, 0, 'rescue', '01', { problem: 1 })], settings: { md_problems: 2 }, atElapsed: 0, key };
+  assert.equal(mysteryCheck({ ...base, team: '01', problem: 3, answer: '1' }).ok, false);
+  assert.equal(mysteryCheck({ ...base, team: '01', problem: 2, answer: '' }).ok, false);
+  const again = mysteryCheck({ ...base, team: '01', problem: 1, answer: '5' });
+  assert.equal(again.mark, 'right');
+  assert.equal(again.alreadySolved, true);
+  const wrong = mysteryCheck({ ...base, team: '01', problem: 2, answer: '6' });
+  assert.equal(wrong.mark, 'wrong');
+  const nokey = mysteryCheck({ ...base, key: { mystery: [] }, team: '01', problem: 2, answer: '6' });
+  assert.equal(nokey.ok, false);
+});
+
+test('combined team score uses the weights and best three', () => {
+  const individualRows = [
+    { id: '01A', team: '01', score: 10 }, { id: '01B', team: '01', score: 9 },
+    { id: '01C', team: '01', score: 8 }, { id: '01D', team: '01', score: 1 },
+    { id: '02A', team: '02', score: 20 },
+  ];
+  const rows = combinedStandings({
+    teams: [{ team: '01', name: 'Kelp' }, { team: '02' }, { team: '03', dq: true }],
+    individualRows,
+    gutsRows: [{ team: '01', score: 30 }, { team: '02', score: 10 }],
+    mysteryRows: [{ team: '01', score: 150.5 }, { team: '02', score: 0 }, { team: '03', score: 999 }],
+    settings: { w_individual: 3, w_guts: 1, w_mystery: 0.5 },
+  });
+  const t1 = rows.find((r) => r.team === '01');
+  assert.equal(t1.individual, 27);
+  assert.equal(t1.score, 27 * 3 + 30 + 75.25);
+  assert.equal(rows[0].team, '01');
+  assert.equal(rows.find((r) => r.team === '03').place, null);
+});
+
+// ---------------------------------------------------------------------------
+// CSV and roster
+// ---------------------------------------------------------------------------
+
+test('parseCsv handles quotes, commas and newlines inside fields', () => {
+  assert.deepEqual(parseCsv('a,b\n"c, d","e ""f"""\r\n"multi\nline",x\n'), [['a', 'b'], ['c, d', 'e "f"'], ['multi\nline', 'x']]);
+  assert.deepEqual(parseCsv('07A\tJane Doe\n'), [['07A', 'Jane Doe']]);
+});
+
+test('toCsv neutralises formulas and quotes', () => {
+  assert.equal(toCsv(['a', 'b'], [['=1+1', 'x,y'], [-3, '@me']]), "a,b\n'=1+1,\"x,y\"\n-3,'@me\n");
+});
+
+test('roster: the registration export, in-person and live only', () => {
+  const csv = [
+    'competitor_id,team_code,team_name,slot,full_name,grade,division,status,notes',
+    '07A,07,Kelp Forest,A,Jane Doe,8,In person,confirmed,"likes, commas"',
+    '07B,07,Kelp Forest,B,"Lee, Sam",9,In person,pending,"two',
+    'lines"',
+    '08A,08,Far Away,A,Kim,7,Online,confirmed,',
+    '09A,09,Gone,A,Pat,7,In person,cancelled,',
+    ',10,Empty Team,,,,In person,pending,',
+    '11Z,11,Odd,A,Bad Id,7,In person,pending,',
+    '12A,13,Mismatch,A,Wrong team,7,In person,pending,',
+  ].join('\n');
+  const r = parseRoster(csv);
+  assert.deepEqual(r.students, [
+    { id: '07A', team: '07', name: 'Jane Doe' },
+    { id: '07B', team: '07', name: 'Lee, Sam' },
+  ]);
+  assert.deepEqual(r.teams.map((t) => [t.team, t.name]), [['07', 'Kelp Forest'], ['10', 'Empty Team'], ['11', 'Odd'], ['13', 'Mismatch']]);
+  assert.deepEqual(r.left, { online: 1, cancelled: 1 });
+  assert.equal(r.skipped.length, 2);
+});
+
+test('roster: simple lines', () => {
+  const r = parseRoster('ID, Name\n7a, Ada Lovelace\n07, Kelp Forest\n8B\tBo\nnonsense line\n');
+  assert.deepEqual(r.students, [{ id: '07A', team: '07', name: 'Ada Lovelace' }, { id: '08B', team: '08', name: 'Bo' }]);
+  assert.deepEqual(r.teams, [{ team: '07', name: 'Kelp Forest' }, { team: '08', name: '' }]);
+  assert.equal(r.skipped.length, 1);
+});
+
+test('rememberName keeps a short, de-duplicated list, newest first', () => {
+  assert.deepEqual(rememberName(['Ann', 'Bo'], ' bo '), ['bo', 'Ann']);
+  assert.deepEqual(rememberName(['Ann'], ''), ['Ann']);
+  assert.equal(rememberName(Array.from({ length: 10 }, (_, i) => `P${i}`), 'New').length, 8);
+});
+
+// ---------------------------------------------------------------------------
+// Deploy consistency: every ?v= and data-app-version matches APP_VERSION
+// ---------------------------------------------------------------------------
+
+test('every versioned URL agrees with APP_VERSION', async () => {
+  const { APP_VERSION } = await import('../assets/config.js');
+  const root = new URL('../', import.meta.url);
+  const files = [
+    ...readdirSync(root).filter((f) => f.endsWith('.html')),
+    ...readdirSync(new URL('assets/', root)).filter((f) => f.endsWith('.js')).map((f) => `assets/${f}`),
+  ];
+  let seen = 0;
+  for (const f of files) {
+    const text = readFileSync(new URL(f, root), 'utf8');
+    for (const m of text.matchAll(/\?v=([\w.]+)|data-app-version="([\w.]+)"/g)) {
+      seen++;
+      assert.equal(m[1] || m[2], APP_VERSION, `${f}: ${m[0]}`);
+    }
+  }
+  assert.ok(seen >= 0);
+});

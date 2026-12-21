@@ -10,8 +10,8 @@
 export const APP_VERSION = '2027.01.03.1';
 
 export const CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://auyqatsqxhfdxlsmmiev.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_cytiL7dRwFp-5-Uz2KF-Hw_a3GLR2Wd',
 
   // Two shared accounts. Graders use the staff password; directors use the
   // admin one. Which account signs in is decided by the password typed.

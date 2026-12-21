@@ -1,4 +1,4 @@
-// The Mystery Dive desk: a team brings an answer, the proctor checks it, and
+// The Mystery Dive page: a team brings an answer, the proctor checks it, and
 // the team chooses to rescue its own sub or sabotage another team's.
 // Admins also run the staff events here, which treat every team the same.
 
@@ -609,7 +609,7 @@ export function mysteryScreen({ store, me }) {
           const d = minutes(quietMin);
           start('quiet', { duration: d }, {
             title: `Quiet running for ${fmtDuration(d)}?`,
-            body: `The desk will not record a sabotage for ${fmtDuration(d)}. Teams can still rescue.`,
+            body: `No sabotage can be recorded for ${fmtDuration(d)}. Teams can still rescue.`,
             done: `Quiet running: no sabotage for ${fmtDuration(d)}.`,
           });
         })));

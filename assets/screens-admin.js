@@ -921,7 +921,7 @@ export function accountsScreen({ store, me }) {
   }
 
   const el = h('div', { class: 'admin-accounts' },
-    h('p', { class: 'muted' }, 'Everyone signs in with their own name and password, and everything they enter is saved under their name. Graders and parent volunteers can enter papers and run the Mystery Dive desk. Only admins see these Admin pages.'),
+    h('p', { class: 'muted' }, 'Everyone signs in with their own name and password, and everything they enter is saved under their name. Graders and parent volunteers can enter papers and Mystery Dive answers. Only admins see these Admin pages.'),
     h('div', { class: 'two-col' },
       h('section', { class: 'card' },
         h('h2', null, 'Add a person'),

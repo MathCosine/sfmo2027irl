@@ -191,7 +191,7 @@ select.input-sm { width: auto; }
 .tag { display: inline-block; margin-left: 0.45rem; padding: 0.08rem 0.5rem; border-radius: 999px; font-family: var(--f-mono); font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; background: var(--paper-2); color: var(--ink-2); vertical-align: 0.2em; }
 .tag-danger { background: var(--red-soft); color: var(--red); }
 .tag-warn { background: var(--ochre-soft); color: var(--ochre); }
-.pill { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.18rem 0.65rem; border-radius: 999px; font-size: 0.82rem; font-weight: 600; background: var(--paper-2); }
+.pill { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.18rem 0.65rem; border-radius: 999px; font-size: 0.82rem; font-weight: 600; background: var(--paper-2); white-space: nowrap; }
 .pill-running { background: var(--green-soft); color: var(--green); }
 .pill-running::before { content: ''; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: currentColor; animation: pulse 1.8s infinite; }
 .pill-paused { background: var(--ochre-soft); color: var(--ochre); }

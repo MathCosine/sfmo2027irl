@@ -187,12 +187,12 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await signIn(page);
   await loadSample(page);
   await go(page, 'mystery');
-  // Problems 16-20 are unused in the sample; the key for p is 200+p.
+  // Problems 12-15 are unused in the sample; the key for p is 200+p.
   await page.fill('#md-team', '01');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '16');
+  await page.fill('#md-problem', '12');
   await page.press('#md-problem', 'Enter');
-  await page.fill('#md-answer', '216');
+  await page.fill('#md-answer', '212');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.verdict-right');
   await page.click('.btn-rescue');
@@ -205,8 +205,8 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await page.waitForSelector('.effect-double');
   await page.fill('#md-team', '02');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '17');
-  await page.fill('#md-answer', '217');
+  await page.fill('#md-problem', '13');
+  await page.fill('#md-answer', '213');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.btn-rescue:has-text("+40")');
   await page.click('.btn-rescue');
@@ -218,8 +218,8 @@ await check('mystery: rescue, staff events, quiet running stops sabotage', async
   await page.waitForSelector('.effect-quiet');
   await page.fill('#md-team', '03');
   await page.press('#md-team', 'Enter');
-  await page.fill('#md-problem', '18');
-  await page.fill('#md-answer', '218');
+  await page.fill('#md-problem', '14');
+  await page.fill('#md-answer', '214');
   await page.press('#md-answer', 'Enter');
   await page.waitForSelector('.verdict-right');
   expect(await page.isDisabled('.btn-sabotage'), 'sabotage should be off during quiet running');
@@ -277,9 +277,6 @@ await check('score reports: preview, one PDF per ID, one PDF to print, CSV', asy
   await page.click('.report-item[data-id="02C"]');
   const text = () => page.textContent('.report-page');
   expect((await text()).includes('02C') && !(await text()).includes('02A'), 'the page should be about 02C only');
-  await page.click('text=Show teammates');
-  await page.waitForFunction(() => document.querySelector('.report-page').textContent.includes('02A: '));
-  await page.click('text=Show teammates');
   await page.fill('input[aria-label="Find a report"]', '07b');
   await page.waitForFunction(() => document.querySelectorAll('.report-item').length === 1);
   const one = await downloadFrom(page, '.report-bar .btn');

@@ -4,11 +4,11 @@
 // and into the PDF, so the preview is always what gets sent.
 //
 // A report is about one competitor ID. Everyone else appears only as counts
-// in the charts, never by ID or name (teammates too, unless asked for).
+// in the charts, never by ID or name, teammates included.
 
 import {
   withDefaults, individualStandings, gutsStandings, mysteryStandings, combinedStandings, keyGaps, ordinal, formatClock, toCsv, teamSort,
-} from './scoring.js?v=2026.12.27.1';
+} from './scoring.js?v=2026.12.27.2';
 
 const round1 = (x) => Math.round(x * 10) / 10;
 const num = (x) => String(Math.round(Number(x) * 100) / 100);
@@ -32,7 +32,10 @@ export function summary(values) {
   };
 }
 
-/** Where `value` stands in `values`: equal scores share a place, as in Results. */
+/**
+ * Where `value` stands in `values` (its own entry included). Equal scores share
+ * a place and the next one down skips, as in Results: 1, 2, 2, 4.
+ */
 export function standing(value, values) {
   let above = 0;
   let same = 0;
@@ -40,7 +43,7 @@ export function standing(value, values) {
     if (v > value) above++;
     else if (v === value) same++;
   }
-  return { place: above + 1, tied: same > 1, of: values.length };
+  return { place: above + 1, tiedWith: Math.max(0, same - 1), of: values.length };
 }
 
 /** The smallest of 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, ... that is at least x. */
@@ -120,19 +123,14 @@ export function buildReports({ teams, students, sheets, gutsSets, events, key, s
       status: dq ? 'dq' : sheet ? 'ok' : 'nopaper',
       individual: sheet && !dq ? { score: sheet.score, marks: sheet.marks, ...standing(sheet.score, scores) } : null,
       results: teamResults.get(team) || null,
-      mates: [],
     });
   };
   for (const st of students || []) add(st.id, st.team, st.name || sheetById.get(st.id)?.name || '', Boolean(st.dq || teamById.get(st.team)?.dq));
   for (const r of ind) add(r.id, r.team, r.name, r.dq);
-  const list = [...people.values()].sort((a, b) => idSort(a.id, b.id));
-  for (const p of list) {
-    p.mates = list.filter((x) => x.team === p.team && x.status !== 'dq').map((x) => ({ id: x.id, score: x.individual?.score ?? null }));
-  }
 
   return {
     settings: s,
-    people: list,
+    people: [...people.values()].sort((a, b) => idSort(a.id, b.id)),
     individual: { values: scores, stats: summary(scores), right },
     teams: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { values: v, stats: summary(v) }])),
   };
@@ -180,15 +178,15 @@ export function reportProblems({ teams, students, sheets, gutsSets, events, key,
 export function reportsCsv(data, people) {
   const place = (r) => (r ? r.place : '');
   return toCsv(
-    ['id', 'name', 'team', 'team_name', 'file', 'individual', 'individual_out_of', 'individual_place', 'individual_count', 'individual_median',
-      'team_individual', 'team_individual_place', 'guts', 'guts_place', 'mystery', 'mystery_place', 'team_total', 'team_place', 'team_count', 'team_median'],
+    ['id', 'name', 'team', 'team_name', 'file', 'individual', 'individual_out_of', 'individual_place', 'individual_tied_with', 'individual_count', 'individual_median',
+      'team_individual', 'team_individual_place', 'guts', 'guts_place', 'mystery', 'mystery_place', 'team_total', 'team_place', 'team_tied_with', 'team_count', 'team_median'],
     people.map((p) => {
       const t = p.results;
       return [
         p.id, p.name, p.team, p.teamName, reportFile(p),
-        p.individual?.score ?? '', data.settings.individual_problems, place(p.individual), data.individual.values.length, data.individual.stats?.median ?? '',
+        p.individual?.score ?? '', data.settings.individual_problems, place(p.individual), p.individual?.tiedWith ?? '', data.individual.values.length, data.individual.stats?.median ?? '',
         t?.individual.score ?? '', place(t?.individual), t?.guts.score ?? '', place(t?.guts), t?.mystery.score ?? '', place(t?.mystery),
-        t?.total.score ?? '', place(t?.total), data.teams.total.values.length, data.teams.total.stats?.median ?? '',
+        t?.total.score ?? '', place(t?.total), t?.total.tiedWith ?? '', data.teams.total.values.length, data.teams.total.stats?.median ?? '',
       ];
     }),
   );
@@ -226,12 +224,13 @@ export function fit(s, max) {
   return out;
 }
 
-const placeText = (r) => `${ordinal(r.place)} of ${r.of}${r.tied ? ' (tied)' : ''}`;
+const placeText = (r) => `${ordinal(r.place)} of ${r.of}`;
+const tieText = (r) => (r.tiedWith ? `tied with ${count(r.tiedWith, 'other')}` : '');
 
-export function reportPage(data, person, { showMates = false } = {}) {
+export function reportPage(data, person) {
   const s = data.settings;
   const ops = [];
-  const text = (x, y, str, size = 9, o = {}) => ops.push({ t: 'text', x, y, s: String(str), size, font: o.font || 'regular', fill: o.fill || INK, align: o.align || 'left' });
+  const text = (x, y, str, size = 9, o = {}) => str !== '' && ops.push({ t: 'text', x, y, s: String(str), size, font: o.font || 'regular', fill: o.fill || INK, align: o.align || 'left' });
   const line = (pts, w = 0.75, stroke = RULE) => ops.push({ t: 'line', pts, w, stroke });
   const bar = (x, y, w, h, fill) => ops.push({ t: 'bar', x, y, w, h, r: Math.min(2, h / 2, w / 2), fill });
 
@@ -296,11 +295,12 @@ export function reportPage(data, person, { showMates = false } = {}) {
     text(L, 186, num(me.score), 30, { font: 'semi' });
     text(L + 8 + num(me.score).length * 18, 186, `out of ${s.individual_problems}`, 10, { fill: GREY });
     text(L, 204, placeText(me), 10);
+    text(L, 217, tieText(me), 9, { fill: GREY });
   } else {
     text(L, 178, 'No individual paper', 10, { fill: GREY });
     text(L, 191, 'entered for this ID.', 10, { fill: GREY });
   }
-  statRows(L, 234, data.individual.stats);
+  statRows(L, 238, data.individual.stats);
   text(222, 150, `Individual scores of all ${count(count1, 'competitor')}`, 9, { fill: GREY });
   chart({
     x: 206, y: 156, w: R - 206, h: 112, own: me ? me.score : null, ownLabel: person.id,
@@ -347,7 +347,8 @@ export function reportPage(data, person, { showMates = false } = {}) {
     const label = `Team ${person.team}`;
     text(L, y + 36, num(t.total.score), 30, { font: 'semi' });
     text(L, y + 54, `Team total, ${placeText(t.total)}`, 10);
-    statRows(L, y + 78, data.teams.total.stats);
+    text(L, y + 67, tieText(t.total), 9, { fill: GREY });
+    statRows(L, y + 86, data.teams.total.stats);
     text(222, y, `Team totals of all ${count(teamCount, 'team')}`, 9, { fill: GREY });
     chart({ x: 206, y: y + 6, w: R - 206, h: 104, own: t.total.score, ownLabel: label, hist: histogram(data.teams.total.values, { bins: 14 }) });
     y += 154;
@@ -357,21 +358,17 @@ export function reportPage(data, person, { showMates = false } = {}) {
       const r = t[k];
       text(x, y, title, 10, { font: 'semi' });
       text(x + w, y, num(r.score), 10, { font: 'semi', align: 'right' });
-      text(x, y + 13, `${placeText(r)}, median ${num(data.teams[k].stats.median)}`, 8.5);
-      text(x, y + 25, r.detail, 8.5, { fill: GREY });
-      chart({ x, y: y + 30, w, h: 82, own: r.score, ownLabel: label, small: true, hist: histogram(data.teams[k].values, { bins: 9 }) });
+      text(x, y + 13, [placeText(r), tieText(r)].filter(Boolean).join(', '), 8.5);
+      text(x, y + 25, `Median ${num(data.teams[k].stats.median)}`, 8.5, { fill: GREY });
+      text(x, y + 37, r.detail, 8.5, { fill: GREY });
+      chart({ x, y: y + 42, w, h: 82, own: r.score, ownLabel: label, small: true, hist: histogram(data.teams[k].values, { bins: 9 }) });
     });
-    y += 138;
-    if (showMates && person.mates.length > 1) {
-      text(L, y, 'Individual scores on this team', 9, { fill: GREY });
-      text(R, y, person.mates.map((m) => `${m.id}: ${m.score ?? 'no paper'}`).join('     '), 9, { align: 'right' });
-    }
   }
 
   // How to read it
   line([[L, 744], [R, 744]]);
   text(L, 757, 'In each chart, a bar’s height is how many competitors or teams scored there. The blue bar is the one with your score or your team’s.', 7.5, { fill: GREY });
-  text(L, 768, `Team total = ${num(s.w_individual)} × individual (best ${s.best_of} of 4 scores) + ${num(s.w_guts)} × Guts + ${num(s.w_mystery)} × Mystery Dive.`, 7.5, { fill: GREY });
+  text(L, 768, `Team total = ${num(s.w_individual)} × individual (best ${s.best_of} of 4 scores) + ${num(s.w_guts)} × Guts + ${num(s.w_mystery)} × Mystery Dive. Equal scores share a place.`, 7.5, { fill: GREY });
   return ops;
 }
 

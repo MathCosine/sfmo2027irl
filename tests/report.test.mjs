@@ -29,8 +29,8 @@ const words = (ops) => ops.filter((o) => o.t === 'text').map((o) => o.s);
 test('summary and standing', () => {
   assert.deepEqual(summary([3, 1, 2, 10]), { n: 4, median: 2.5, mean: 4, top: 10 });
   assert.equal(summary([]), null);
-  assert.deepEqual(standing(9, [9, 12, 9, 4]), { place: 2, tied: true, of: 4 });
-  assert.deepEqual(standing(4, [9, 12, 9, 4]), { place: 4, tied: false, of: 4 });
+  assert.deepEqual(standing(9, [9, 12, 9, 4]), { place: 2, tiedWith: 1, of: 4 });
+  assert.deepEqual(standing(4, [9, 12, 9, 4]), { place: 4, tiedWith: 0, of: 4 });
 });
 
 test('histogram: every value lands in one bar', () => {
@@ -65,7 +65,8 @@ test('reports agree with the Results page, and leave disqualified people out', (
   const mystery = mysteryStandings(c);
   const overall = combinedStandings({ teams: c.teams, individualRows: ind, gutsRows: guts, mysteryRows: mystery, settings: {} });
   for (const r of ind.filter((x) => !x.dq)) assert.deepEqual([by[r.id].individual.score, by[r.id].individual.place], [r.score, r.place]);
-  assert.ok(by['02A'].individual.tied);
+  assert.equal(by['02A'].individual.tiedWith, 1);
+  assert.equal(by['02B'].individual.place, 3);
   for (const p of data.people.filter((x) => x.status === 'ok')) {
     const o = overall.find((x) => x.team === p.team);
     assert.deepEqual([p.results.total.score, p.results.total.place], [o.score, o.place]);
@@ -77,17 +78,14 @@ test('reports agree with the Results page, and leave disqualified people out', (
   assert.equal(by['15A'].results, null);
 });
 
-test('a page names nobody else, unless teammates are asked for', () => {
+test('a page names nobody else, teammates included', () => {
   const data = buildReports(contest());
   const me = data.people.find((p) => p.id === '02A');
   const plain = words(reportPage(data, me)).join('\n');
   assert.match(plain, /02A/);
   assert.match(plain, /Ada One/);
-  assert.match(plain, /1st of 4 \(tied\)/);
+  assert.match(plain, /1st of 4\ntied with 1 other\n/);
   for (const other of ['02B', '02C', '07A', '07B', '11D', '15A', 'Bo Two', 'Di Four', 'Sonar', 'Trench', 'Team 07']) assert.ok(!plain.includes(other), other);
-  const mates = words(reportPage(data, me, { showMates: true })).join('\n');
-  assert.match(mates, /02A: 14 +02B: 9 +02C: no paper/);
-  assert.ok(!mates.includes('07A') && !mates.includes('Bo Two'));
 });
 
 test('everything stays on the page, whatever the contest looks like', () => {
@@ -100,7 +98,7 @@ test('everything stays on the page, whatever the contest looks like', () => {
   for (const c of cases) {
     const data = buildReports(c);
     for (const p of data.people.filter((x) => x.status !== 'dq').slice(0, 12)) {
-      for (const o of reportPage(data, p, { showMates: true })) {
+      for (const o of reportPage(data, p)) {
         const at = o.t === 'line' ? o.pts : o.t === 'bar' ? [[o.x, o.y], [o.x + o.w, o.y + o.h]] : [[o.x, o.y]];
         for (const [x, y] of at) assert.ok(x >= 40 && x <= PAGE.w - 40 && y >= 40 && y <= 770, `${p.id}: ${JSON.stringify(o)}`);
         if (o.t === 'text') assert.ok(!/NaN|undefined|null|Infinity/.test(o.s), o.s);
@@ -134,7 +132,7 @@ test('CSV: one row per ID, with its file', () => {
   const lines = reportsCsv(data, data.people.filter((p) => p.status === 'ok')).trim().split('\n');
   assert.equal(lines.length, 5);
   assert.match(lines[0], /^id,name,team,team_name,file,individual,/);
-  assert.match(lines[1], /^02A,Ada One,02,Kelp,02A\.pdf,14,20,1,4,11\.5,/);
+  assert.match(lines[1], /^02A,Ada One,02,Kelp,02A\.pdf,14,20,1,1,4,11\.5,/);
   for (const l of lines) assert.equal(l.split(',').length, lines[0].split(',').length);
 });
 
@@ -156,4 +154,21 @@ z = zipfile.ZipFile(sys.argv[1])
 assert z.testzip() is None
 print([(i.filename, i.file_size, i.date_time) for i in z.infolist()], z.read('02A.pdf').decode())`, path]).toString().trim();
   assert.equal(out, "[('02A.pdf', 5, (2027, 1, 16, 17, 30, 0)), ('107B.pdf', 70000, (2027, 1, 16, 17, 30, 0)), ('empty.txt', 0, (2027, 1, 16, 17, 30, 0))] first");
+});
+
+test('ties: places count everyone above, and a page says how many share one', () => {
+  const c = contest();
+  c.teams = Array.from({ length: 6 }, (_, i) => ({ team: String(i + 20), name: '' }));
+  c.students = [];
+  c.gutsSets = [];
+  c.events = [];
+  // Scores 9, 7, 7, 7, 4, 0, one per team.
+  c.sheets = [9, 7, 7, 7, 4, 0].map((n, i) => paper(`${i + 20}A`, n));
+  const data = buildReports(c);
+  assert.deepEqual(data.people.map((p) => [p.individual.place, p.individual.tiedWith]), [[1, 0], [2, 2], [2, 2], [2, 2], [5, 0], [6, 0]]);
+  assert.deepEqual(data.people.map((p) => p.results.total.place), [1, 2, 2, 2, 5, 6]);
+  assert.deepEqual(data.people.map((p) => [p.results.guts.place, p.results.guts.tiedWith]), Array(6).fill([1, 5]));
+  assert.ok(words(reportPage(data, data.people[1])).includes('tied with 2 others'));
+  const first = words(reportPage(data, data.people[0]));
+  assert.ok(!first[first.indexOf('1st of 6') + 1].startsWith('tied'));
 });

@@ -4,13 +4,13 @@
 // Scores come from mysteryReplay, the same function the desk and the results
 // use, so the board never disagrees with them.
 
-import { startPolling, chrome, teamHue } from './board-common.js?v=2026.12.27.1';
+import { startPolling, chrome, teamHue } from './board-common.js?v=2026.12.27.2';
 import {
-  mysteryReplay, activeWindows, clockElapsed, clockPhase, clockRemaining, formatClock, rankRows,
+  mysteryReplay, activeWindows, clockElapsed, clockPhase, clockRemaining, formatClock, rankRows, round2,
   STAFF_DEFAULTS, withDefaults,
-} from './scoring.js?v=2026.12.27.1';
-import { h, fill } from './ui.js?v=2026.12.27.1';
-import { rollText, flip, reduced } from './motion.js?v=2026.12.27.1';
+} from './scoring.js?v=2026.12.27.2';
+import { h, fill } from './ui.js?v=2026.12.27.2';
+import { rollText, flip, reduced } from './motion.js?v=2026.12.27.2';
 
 const PAGE_MS = 14000;
 const REPLAY_MS = 200;
@@ -327,7 +327,7 @@ function renderLeaders() {
     const st = state.get(t.team);
     return { team: t.team, name: t.name, sunk: Boolean(st?.sunk), score: st ? (st.sunk ? 0 : st.score) : Number(settings.md_start) };
   }).sort((a, b) => b.score - a.score || a.team.localeCompare(b.team, undefined, { numeric: true }));
-  rankRows(rows, (r) => Math.round(r.score * 10) / 10);
+  rankRows(rows, (r) => round2(r.score));
   const box = leadersEl.closest('.side');
   const fit = Math.max(3, Math.min(12, Math.floor((box.clientHeight * 0.42) / Math.max(28, innerHeight * 0.038))));
   const top = rows.slice(0, fit);

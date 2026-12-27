@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   guts_points: [1, 2, 3, 4, 5, 6],
   freeze_minutes: 10,
   freeze_mode: 'auto', // 'auto' | 'frozen' | 'live'
-  md_problems: 20,
+  md_problems: 15,
   md_start: 200,
   md_decay: 0.01, // points lost per second while the round clock runs
   md_rescue: 20,
@@ -211,7 +211,12 @@ export function ordinal(n) {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
-const round2 = (x) => Math.round(x * 100) / 100;
+/**
+ * Scores are kept to the cent. The nudge keeps two teams that did equally well
+ * on the same score: adding up in a different order can leave 255.435 as
+ * 255.43499999999997, which would otherwise round the other way.
+ */
+export const round2 = (x) => Math.round(x * 100 + 1e-6) / 100;
 
 // ---------------------------------------------------------------------------
 // Individual round
@@ -333,6 +338,7 @@ export function gutsStandings({ teams, gutsSets, key, settings }) {
     row.solved += r.correct;
     row.sets[g.set_no - 1] = true;
   }
+  for (const row of rowsByTeam.values()) row.score = round2(row.score);
   const all = [...rowsByTeam.values()];
   const ranked = rankRows(all.filter((r) => !r.dq).sort((a, b) => b.score - a.score || teamSort(a.team, b.team)));
   const dq = all.filter((r) => r.dq).sort((a, b) => teamSort(a.team, b.team));

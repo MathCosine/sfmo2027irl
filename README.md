@@ -17,7 +17,7 @@ It is a static site with no build step. Data lives in the Supabase project
 | --- | --- | --- |
 | Individual (20 problems, 60 min) | Each student's 20 answers, by student ID such as `07A` | 1 point per correct answer |
 | Guts (6 sets of 4, 60 min) | Each team's answers, one set at a time | Points per set are set in Admin → Settings (default 1 to 6) |
-| Mystery Dive (team round, 45 min) | Each answer a team hands in | See below |
+| Mystery Dive (team round, 15 problems, 45 min) | Each answer a team hands in | See below |
 
 **Teams overall** = 3 × (best 3 of 4 individual scores) + 1 × Guts + 1 × Mystery Dive.
 The weights are in Admin → Settings.
@@ -55,9 +55,11 @@ Admin → Reports makes a one-page report for each competitor ID:
 - each problem: right, wrong or blank, and the share of competitors who got it right;
 - their team's total and its three parts, each with its place and a chart of all teams.
 
-Other competitors show up only as counts. Teammates' individual scores are left
-out unless you tick the box for them. Disqualified people get no report and are
-not counted in the charts.
+Everyone else, teammates included, shows up only as counts. Disqualified people
+get no report and are not counted in the charts.
+
+Equal scores share a place and the next one down skips (1st, 2nd, 2nd, 4th). A
+report says how many others are on the same place. Results uses the same rule.
 
 | Download | What it is |
 | --- | --- |

@@ -140,8 +140,8 @@ await check('admin writes the key, teams, students and settings', async () => {
   await as(ADMIN, `update answer_key set answer = (100 + problem)::text where round = 'mystery'`);
   await as(ADMIN, `insert into teams (team, name) select lpad(g::text, 2, '0'), 'Team ' || g from generate_series(1, 6) g`);
   await as(ADMIN, `insert into students (id, team, name) values ('01A','01','Ada'),('01B','01','Bo')`);
-  await as(ADMIN, `update settings set md_problems = 20 where id = 1`);
-  assert.equal((await asRows(STAFF, `select count(*)::int n from answer_key where answer is not null`))[0].n, 64);
+  await as(ADMIN, `update settings set md_problems = 15 where id = 1`);
+  assert.equal((await asRows(STAFF, `select count(*)::int n from answer_key where answer is not null`))[0].n, 59);
 });
 await check('staff read the key but cannot change it, the roster or settings', async () => {
   assert.equal((await asRows(STAFF, `select answer from answer_key where round='individual' and problem=3`))[0].answer, '3');
@@ -217,7 +217,7 @@ await check('validation: teams on the list, no self-sabotage, problem range', as
   await refused(as(STAFF, `select mystery_act('rescue','77',null,2,'102')`), /not on the team list/);
   await refused(as(STAFF, `select mystery_act('sabotage','01','01',2,'102')`), /cannot sabotage itself/);
   await refused(as(STAFF, `select mystery_act('sabotage','01','77',2,'102')`), /not on the team list/);
-  await refused(as(STAFF, `select mystery_act('rescue','01',null,21,'x')`), /1 to 20/);
+  await refused(as(STAFF, `select mystery_act('rescue','01',null,16,'x')`), /1 to 15/);
   await refused(as(STAFF, `select mystery_act('nuke',null,'02',null,null)`), /Only an admin/);
   await as(ADMIN, `select mystery_act('nuke',null,'02',null,null)`);
   await as(ADMIN, `select mystery_act('salvage',null,'02',null,null)`);
@@ -266,10 +266,10 @@ await check('staff events: admins only, fair to all, sized sensibly; quiet runni
   assert.equal(sal.target, null);
   // The clock is paused, so a quiet window covers "now" until it is undone.
   const q = (await asRows(ADMIN, `select mystery_act('quiet',null,null,null,null,null,60) e`))[0].e;
-  await refused(as(STAFF, `select mystery_act('sabotage','06','02',20,'120')`), /Quiet running: sabotage is off for another 60 seconds/);
-  await as(STAFF, `select mystery_act('rescue','06',null,20,'120')`); // rescues still go through
+  await refused(as(STAFF, `select mystery_act('sabotage','06','02',15,'115')`), /Quiet running: sabotage is off for another 60 seconds/);
+  await as(STAFF, `select mystery_act('rescue','06',null,15,'115')`); // rescues still go through
   await as(ADMIN, `select mystery_undo($1, true)`, [q.id]);
-  await as(STAFF, `select mystery_act('sabotage','06','02',19,'119')`);
+  await as(STAFF, `select mystery_act('sabotage','06','02',14,'114')`);
   for (const id of [calm.id, dbl.id, sal.id]) await as(ADMIN, `select mystery_undo($1, true)`, [id]);
 });
 await check('the public Mystery board carries no answers and no wrong attempts', async () => {
@@ -405,7 +405,7 @@ await check('clear_results keeps the key, teams and settings', async () => {
   assert.equal(await n('teams'), 6);
   assert.equal(await n('students'), 2);
   assert.equal(await n('staff'), 3, 'accounts are not results');
-  assert.equal((await pool.query(`select count(*)::int n from answer_key where answer is not null`)).rows[0].n, 64);
+  assert.equal((await pool.query(`select count(*)::int n from answer_key where answer is not null`)).rows[0].n, 59);
 });
 
 await check('a full contest takes about 1 MB', async () => {

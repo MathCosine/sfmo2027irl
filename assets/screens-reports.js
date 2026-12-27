@@ -1,9 +1,9 @@
 // Admin -> Reports: look at a competitor's score report, and download them all
 // as PDFs named by competitor ID, as one PDF to print, or as a CSV.
 
-import { h, fill, toast, confirmBox, download, plural } from './ui.js?v=2026.12.27.1';
-import { clockElapsed, clockPhase } from './scoring.js?v=2026.12.27.1';
-import { buildReports, reportProblems, reportPage, reportsCsv, reportFile, zip, PAGE } from './report.js?v=2026.12.27.1';
+import { h, fill, toast, confirmBox, download, plural } from './ui.js?v=2026.12.27.2';
+import { clockElapsed, clockPhase } from './scoring.js?v=2026.12.27.2';
+import { buildReports, reportProblems, reportPage, reportsCsv, reportFile, zip, PAGE } from './report.js?v=2026.12.27.2';
 
 const FONTS = {
   regular: { file: 'schibsted-400.ttf', css: "400 1px 'Schibsted Grotesk'", family: 'Schibsted Grotesk', weight: 400 },
@@ -153,7 +153,6 @@ export function reportsScreen({ store }) {
   const notesEl = h('div', { class: 'notes' });
   const countEl = h('h2');
   const status = h('p', { class: 'muted small', role: 'status' });
-  const mates = h('input', { type: 'checkbox' });
   const everyone = h('input', { type: 'checkbox' });
   const everyoneText = h('span');
   const everyoneRow = h('label', { class: 'check' }, everyone, everyoneText);
@@ -169,17 +168,14 @@ export function reportsScreen({ store }) {
     notesEl,
     h('section', { class: 'card' },
       countEl,
-      h('p', { class: 'muted' }, 'The ZIP has one PDF for each competitor, named by ID, such as 07A.pdf. Other competitors show up only as counts in the charts. If a score changes later, download the reports again.'),
-      h('div', { class: 'report-options' },
-        h('label', { class: 'check' }, mates, h('span', null, 'Show teammates’ individual scores')),
-        everyoneRow),
+      h('p', { class: 'muted' }, 'The ZIP has one PDF for each competitor, named by ID, such as 07A.pdf. Everyone else, teammates included, shows up only as counts in the charts. If a score changes later, download the reports again.'),
+      h('div', { class: 'report-options' }, everyoneRow),
       h('div', { class: 'row gap wrap' }, zipBtn, onePdfBtn, csvBtn),
       status),
     h('section', { class: 'card report-browse' },
       h('div', null, search, listEl),
       h('div', null, h('div', { class: 'row report-bar' }, oneBtn), pageEl)));
 
-  mates.addEventListener('change', render);
   everyone.addEventListener('change', render);
   search.addEventListener('input', () => {
     filter = search.value.trim().toLowerCase();
@@ -199,7 +195,6 @@ export function reportsScreen({ store }) {
     return { data, people, problems: reportProblems(input) };
   }
 
-  const pageOf = (data, p) => reportPage(data, p, { showMates: mates.checked });
   const contest = () => store.settings().contest_name;
 
   function render() {
@@ -236,7 +231,7 @@ export function reportsScreen({ store }) {
     const p = shown.find((x) => x.id === chosen);
     oneBtn.hidden = !p;
     if (p) oneBtn.textContent = `Download ${reportFile(p)}`;
-    fill(pageEl, p ? drawSvg(pageOf(data, p), `Score report for ${p.id}`) : null);
+    fill(pageEl, p ? drawSvg(reportPage(data, p), `Score report for ${p.id}`) : null);
     for (const b of [zipBtn, onePdfBtn, csvBtn, oneBtn]) b.disabled = busy || !people.length;
   }
 
@@ -277,7 +272,7 @@ export function reportsScreen({ store }) {
 
   function onePdf(tools, data, p) {
     const doc = newPdf(tools, `${contest()} score report ${p.id}`);
-    drawPdf(doc, pageOf(data, p));
+    drawPdf(doc, reportPage(data, p));
     return new Uint8Array(doc.output('arraybuffer'));
   }
 
@@ -296,7 +291,7 @@ export function reportsScreen({ store }) {
     const doc = newPdf(tools, `${contest()} score reports`);
     if (!(await forAll(people, (p, i) => {
       if (i) doc.addPage([PAGE.w, PAGE.h]);
-      drawPdf(doc, pageOf(data, p));
+      drawPdf(doc, reportPage(data, p));
     }))) return;
     download('sfmo-score-reports.pdf', new Uint8Array(doc.output('arraybuffer')), 'application/pdf');
     toast(`Downloaded ${plural(people.length, 'report')} as one PDF.`);

@@ -438,3 +438,26 @@ test('team numbers: mixed lists, runs, and mistakes', () => {
   const list = ['01', '03', '04', '05', '09', '10', '11', '12', '40'];
   assert.deepEqual(parseTeamList(compactTeamList(list)).teams, list);
 });
+
+test('ties: equal results always tie, however the points were added up', () => {
+  const teams = [{ team: '01' }, { team: '02' }];
+  const key = indexKey(Array.from({ length: 24 }, (_, i) => ({ round: 'guts', problem: i + 1, answer: String(i + 1) })));
+  const set = (team, n) => ({ team, set_no: n, answers: [0, 1, 2, 3].map((i) => String((n - 1) * 4 + i + 1)) });
+  // Guts points with decimals, sets typed in a different order.
+  const guts = gutsStandings({
+    teams, key, settings: { guts_points: [0.1, 0.2, 0.3, 0.7, 1.1, 1.3] },
+    gutsSets: [set('01', 1), set('01', 2), set('01', 3), set('02', 3), set('02', 2), set('02', 1)],
+  });
+  assert.deepEqual(guts.map((r) => [r.score, r.place]), [[2.4, 1], [2.4, 1]]);
+
+  // Mystery Dive: the same number of rescues at different moments, stopped at any time.
+  let x = 5;
+  const rnd = () => (x = (x * 48271) % 2147483647) / 2147483647;
+  for (let k = 0; k < 4000; k++) {
+    const at = Math.round(rnd() * 270000) / 100;
+    const n = 1 + Math.floor(rnd() * 6);
+    const events = teams.flatMap((t, j) => Array.from({ length: n }, (_, i) => ({ id: j * 10 + i, kind: 'rescue', team: t.team, problem: i + 1, elapsed_s: Math.round(rnd() * at * 100) / 100 })));
+    const rows = mysteryStandings({ teams, events, settings: {}, atElapsed: at });
+    assert.deepEqual(rows.map((r) => r.place), [1, 1], `${at}: ${rows.map((r) => r.live)}`);
+  }
+});

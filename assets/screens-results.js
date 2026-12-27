@@ -1,12 +1,13 @@
 // Results: standings for every round, the combined team score, a per-problem
 // check that catches a wrong key early, and CSV exports.
 
-import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.27.2';
-import { flip, slideIndicator } from './motion.js?v=2026.12.27.2';
+import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.27.3';
+import { flip, slideIndicator } from './motion.js?v=2026.12.27.3';
 import {
   individualStandings, gutsStandings, mysteryStandings, combinedStandings, clockElapsed, clockPhase,
+  tieNotes, teamRule, parseEstimate, formatOff,
   keyGaps, toCsv, normAnswer, markAnswer, gutsProblemNumber, formatClock, ordinal, table, td,
-} from './screens-common.js?v=2026.12.27.2';
+} from './screens-common.js?v=2026.12.27.3';
 
 const TABS = [
   ['overall', 'Teams overall'],
@@ -29,6 +30,12 @@ function compute(store) {
 }
 
 const place = (r) => td(r.place ? ordinal(r.place) : 'DQ', 'place');
+/** "1240 · off by 10", darker where it decided the place. */
+const estimateCell = (r) => {
+  if (!r.estimate) return h('span', { class: 'muted' }, 'none');
+  if (parseEstimate(r.estimate) === null) return h('span', { class: 'text-danger' }, `${r.estimate} · not a number`);
+  return h('span', { class: r.byTiebreaker ? null : 'muted' }, r.estimate, r.off === null ? '' : ` · off by ${formatOff(r.off)}`);
+};
 const rowCls = (rows) => (i) => (rows[i].dq ? 'dq' : rows[i].place && rows[i].place <= 3 ? 'podium' : null);
 
 export function resultsScreen({ store }) {
@@ -97,6 +104,7 @@ export function resultsScreen({ store }) {
       const ghosts = d.sheets.filter((x) => !d.students.some((st) => st.id === x.id)).length;
       if (ghosts && d.students.length) notes.push(`${plural(ghosts, 'sheet')} are under IDs not on the student list.`);
     }
+    if (tab === 'individual') notes.push(...tieNotes(c.ind, key.tiebreaker[0]));
     if (['overall', 'guts'].includes(tab)) {
       const missing = d.teams.filter((t) => !t.dq).length * s.guts_sets - d.gutsSets.length;
       if (missing > 0) notes.push(`${plural(missing, 'guts set')} not entered (a team that skipped a set has none).`);
@@ -115,13 +123,13 @@ export function resultsScreen({ store }) {
     const rows = c.overall.filter((r) => matches(r.team, r.name));
     return {
       el: h('div', null,
-        h('p', { class: 'muted' }, `Total = ${fmtNum(s.w_individual)} × individual (best ${s.best_of} of 4) + ${fmtNum(s.w_guts)} × Guts + ${fmtNum(s.w_mystery)} × Mystery Dive. Weights are in Admin → Settings.`),
-        table(['Place', 'Team', 'Name', { label: `Individual (best ${s.best_of})`, class: 'num' }, { label: 'Guts', class: 'num' }, { label: 'Mystery Dive', class: 'num' }, { label: 'Total', class: 'num' }],
+        h('p', { class: 'muted' }, `Total = ${teamRule(s)}. The weights are in Admin → Settings.`),
+        table(['Place', 'Team', 'Name', { label: s.best_of < 4 ? `Individual (best ${s.best_of})` : 'Individual sum', class: 'num' }, { label: 'Guts', class: 'num' }, { label: 'Mystery Dive', class: 'num' }, { label: 'Total', class: 'num' }],
           rows.map((r) => [place(r), r.team, r.name, td(`${fmtNum(r.individual)}`, 'num'), td(fmtNum(r.guts), 'num'), td(fmtNum(r.mystery), 'num'), td(h('strong', null, fmtNum(r.score)), 'num')]),
           { empty: 'No teams yet.', rowClass: rowCls(rows), rowKey: (i) => rows[i].team })),
       csv: {
         name: 'sfmo-teams-overall.csv',
-        text: () => toCsv(['place', 'team', 'name', 'individual_best', 'counted_ids', 'guts', 'mystery', 'total', 'dq'],
+        text: () => toCsv(['place', 'team', 'name', 'individual_sum', 'counted_ids', 'guts', 'mystery', 'total', 'dq'],
           c.overall.map((r) => [r.place ?? '', r.team, r.name, r.individual, r.counted.join(' '), r.guts, r.mystery, r.score, r.dq ? 'yes' : ''])),
       },
     };
@@ -131,13 +139,13 @@ export function resultsScreen({ store }) {
     const rows = c.ind.filter((r) => matches(r.id, r.name, r.team, r.teamName));
     const n = c.s.individual_problems;
     return {
-      el: table(['Place', 'ID', 'Name', 'Team', { label: 'Score', class: 'num' }, 'Entered by'],
-        rows.map((r) => [place(r), r.id, r.name || (r.onRoster ? '' : h('span', { class: 'text-danger' }, 'not on list')), r.teamName ? `${r.team} · ${r.teamName}` : r.team, td(`${r.score} / ${n}`, 'num'), h('span', { class: 'muted' }, r.entered_by)]),
+      el: table(['Place', 'ID', 'Name', 'Team', { label: 'Score', class: 'num' }, 'Tiebreaker', 'Entered by'],
+        rows.map((r) => [place(r), r.id, r.name || (r.onRoster ? '' : h('span', { class: 'text-danger' }, 'not on list')), r.teamName ? `${r.team} · ${r.teamName}` : r.team, td(`${r.score} / ${n}`, 'num'), estimateCell(r), h('span', { class: 'muted' }, r.entered_by)]),
         { empty: 'No sheets entered yet.', rowClass: rowCls(rows), rowKey: (i) => rows[i].id }),
       csv: {
         name: 'sfmo-individual.csv',
-        text: () => toCsv(['place', 'id', 'name', 'team', 'team_name', 'score', ...Array.from({ length: n }, (_, i) => `p${i + 1}`), 'entered_by', 'dq'],
-          c.ind.map((r) => [r.place ?? '', r.id, r.name, r.team, r.teamName, r.score, ...r.marks.map((m) => (m === 'right' ? 1 : 0)), r.entered_by, r.dq ? 'yes' : ''])),
+        text: () => toCsv(['place', 'id', 'name', 'team', 'team_name', 'score', 'tiebreaker', 'tiebreaker_off_by', 'tied_with', ...Array.from({ length: n }, (_, i) => `p${i + 1}`), 'entered_by', 'dq'],
+          c.ind.map((r) => [r.place ?? '', r.id, r.name, r.team, r.teamName, r.score, r.estimate, formatOff(r.off), r.dq ? '' : r.tiedWith, ...r.marks.map((m) => (m === 'right' ? 1 : 0)), r.entered_by, r.dq ? 'yes' : ''])),
       },
     };
   }

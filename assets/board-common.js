@@ -1,9 +1,9 @@
 // What both projector boards share: polling with server time, the
 // connection line, the full-screen button and a hidden cursor.
 
-import { resolvedConfig } from './config.js?v=2026.12.27.2';
-import { createBoardSource } from './store.js?v=2026.12.27.2';
-import { h } from './ui.js?v=2026.12.27.2';
+import { resolvedConfig } from './config.js?v=2026.12.27.3';
+import { createBoardSource } from './store.js?v=2026.12.27.3';
+import { h } from './ui.js?v=2026.12.27.3';
 
 export const cfg = resolvedConfig(location.search, { allowUrlParams: true });
 

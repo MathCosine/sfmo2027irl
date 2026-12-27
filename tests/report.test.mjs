@@ -12,6 +12,7 @@ const key = indexKey([
   ...Array.from({ length: 20 }, (_, i) => ({ round: 'individual', problem: i + 1, answer: String(i + 1) })),
   ...Array.from({ length: 24 }, (_, i) => ({ round: 'guts', problem: i + 1, answer: String(i + 1) })),
 ]);
+const withTiebreaker = { ...key, tiebreaker: ['1250'] };
 const paper = (id, n) => ({ id, team: id.slice(0, -1), answers: Array.from({ length: 20 }, (_, i) => (i < n ? String(i + 1) : i === 19 ? '' : 'x')) });
 const contest = () => ({
   teams: [{ team: '02', name: 'Kelp' }, { team: '07', name: 'Sonar' }, { team: '11', name: 'Trench' }, { team: '15', name: 'Gone', dq: true }],
@@ -111,18 +112,24 @@ test('everything stays on the page, whatever the contest looks like', () => {
 
 test('what to look at before sending', () => {
   const c = contest();
-  const ok = reportProblems(c);
+  assert.deepEqual(reportProblems(c).notFinal, ['No tiebreaker answer in the key yet, so equal Individual scores share a place.']);
+  const guessed = c.sheets.map((x) => ({ ...x, tiebreaker: '1000' }));
+  const ok = reportProblems({ ...c, key: withTiebreaker, sheets: guessed });
   assert.deepEqual(ok.notFinal, []);
   assert.deepEqual(ok.check, [
     'No individual paper entered: 02C.',
     'Papers under IDs that are not on the student list: 11D.',
     'Disqualified, so no report: 07B, 15A.',
   ]);
+  const blank = reportProblems({ ...c, key: withTiebreaker, sheets: guessed.map((x) => (x.id === '07A' ? { ...x, tiebreaker: '' } : x)) });
+  assert.deepEqual(blank.notFinal, []);
+  assert.ok(blank.check.some((x) => x.startsWith('Same score as someone else, but no tiebreaker estimate: 07A.')));
   const early = reportProblems({ ...c, sheets: c.sheets.slice(0, 5), phases: { guts: 'running', mystery: 'idle' }, key: { ...key, individual: key.individual.slice(0, 18) } });
   assert.deepEqual(early.notFinal, [
     'No key yet for individual problems 19, 20. Those count as not right.',
     'Guts is not over, so its scores can still change.',
     'Mystery Dive has not started.',
+    'No tiebreaker answer in the key yet, so equal Individual scores share a place.',
   ]);
   assert.ok(early.check.some((x) => x.startsWith('Teams with nothing entered: 11.')));
 });
@@ -171,4 +178,20 @@ test('ties: places count everyone above, and a page says how many share one', ()
   assert.ok(words(reportPage(data, data.people[1])).includes('tied with 2 others'));
   const first = words(reportPage(data, data.people[0]));
   assert.ok(!first[first.indexOf('1st of 6') + 1].startsWith('tied'));
+});
+
+test('the tiebreaker: places, the words on the page, and the same places as Results', () => {
+  const c = { ...contest(), key: withTiebreaker };
+  c.sheets = [['02A', 14, '1300'], ['02B', 14, '1200'], ['07A', 14, '900'], ['11D', 14, ''], ['07B', 20, '1250'], ['02C', 5, '1250']]
+    .map(([id, n, tiebreaker]) => ({ ...paper(id, n), tiebreaker }));
+  const data = buildReports(c);
+  const by = Object.fromEntries(data.people.map((p) => [p.id, p]));
+  assert.deepEqual(['02A', '02B', '07A', '11D', '02C'].map((id) => [by[id].individual.place, by[id].individual.tiedWith]), [[1, 1], [1, 1], [3, 0], [4, 0], [5, 0]]);
+  for (const r of individualStandings(c).filter((x) => !x.dq)) assert.equal(by[r.id].individual.place, r.place, r.id);
+  const page = (id) => words(reportPage(data, by[id])).join('\n');
+  assert.match(page('02A'), /1st of 5\ntied with 1 other\n/);
+  assert.match(page('07A'), /3rd of 5\nplaced by the tiebreaker\n/);
+  assert.ok(!page('02C').includes('placed by the tiebreaker'));
+  assert.match(page('02C'), /Team total = 2 × the sum of the members’ Individual scores \+ Guts \+ Mystery Dive\. Equal Individual scores go by the tiebreaker\./);
+  for (const id of ['02A', '07A', '11D']) assert.ok(!page(id).includes('1250') && !page(id).includes('900'), 'neither the answer nor an estimate is printed');
 });

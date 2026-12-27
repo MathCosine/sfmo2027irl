@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   normTeam, parseStudentId, parseTeamList, compactTeamList, normAnswer, markAnswer, keyAlternatives, indexKey, keyGaps,
-  rankRows, ordinal, gradeSheet, individualStandings, teamIndividualScores,
+  rankRows, ordinal, gradeSheet, individualStandings, teamIndividualScores, parseEstimate, estimateOff, formatOff, tieNotes, teamRule,
   gutsProblemNumber, gutsMaxPoints, gradeGutsSet, gutsStandings,
   clockElapsed, clockRemaining, clockPhase, formatClock, gutsShouldFreeze,
   mysteryReplay, mysteryStandings, mysteryCheck, combinedStandings, activeWindows, STAFF_EVENTS,
@@ -76,7 +76,7 @@ test('gradeSheet counts right answers only', () => {
   assert.equal(gradeSheet(key20, [], 20).score, 0, 'no key, no points');
 });
 
-test('individual standings and best three of four', () => {
+test('individual standings, and what counts for a team', () => {
   const key = { individual: key20, guts: [], mystery: [] };
   const sheet = (id, n) => ({ id, team: id.slice(0, 2), answers: key20.map((a, i) => (i < n ? a : '')) });
   const sheets = [sheet('01A', 20), sheet('01B', 5), sheet('01C', 15), sheet('01D', 18), sheet('02A', 20), sheet('02B', 1)];
@@ -87,10 +87,56 @@ test('individual standings and best three of four', () => {
   assert.equal(rows[0].name, 'Ada');
   assert.equal(rows.find((r) => r.id === '02A').onRoster, false);
   const teams = teamIndividualScores(rows, {});
-  assert.deepEqual(teams.get('01'), { score: 53, counted: ['01A', '01D', '01C'] });
+  assert.deepEqual(teams.get('01'), { score: 58, counted: ['01A', '01D', '01C', '01B'] }, 'every member counts');
+  assert.deepEqual(teamIndividualScores(rows, { best_of: 3 }).get('01'), { score: 53, counted: ['01A', '01D', '01C'] });
   assert.deepEqual(teams.get('02'), { score: 20, counted: ['02A'] }, 'a disqualified member never counts');
   const dqTeam = individualStandings({ sheets, students: [], teams: [{ team: '01', dq: true }], key, settings: {} });
   assert.ok(dqTeam.filter((r) => r.team === '01').every((r) => r.dq && r.place === null));
+});
+
+test('estimates: read exactly, or not at all', () => {
+  for (const [a, b] of [['1,250', '1250'], [' $1 250 ', '1250'], ['+01250.0', '1250'], ['1,234,567.50', '1234567.5'], ['.5', '0.5'], ['\u22123', '-3'], ['12.', '12']]) {
+    assert.equal(parseEstimate(a), parseEstimate(b), a);
+    assert.notEqual(parseEstimate(a), null, a);
+  }
+  for (const bad of ['', null, undefined, 'abc', '1,25', '12,3456', '3/4', '2^10', '1e6', '1.2.3', '5|6', '-', '.', 'about 40']) assert.equal(parseEstimate(bad), null, String(bad));
+  assert.equal(formatOff(estimateOff('1,000', '1250')), '250');
+  assert.equal(formatOff(estimateOff('1500', '1250')), '250');
+  assert.equal(formatOff(estimateOff('-5', '1234567')), '1234572');
+  assert.equal(formatOff(estimateOff('99.9', '100')), '0.1');
+  assert.equal(estimateOff('99.9', '100'), estimateOff('100.1', '100'), 'equally close is equal, decimals included');
+  assert.notEqual(estimateOff('9007199254740993', '0'), estimateOff('9007199254740992', '0'), 'big numbers stay exact');
+  assert.equal(estimateOff('', '5'), null);
+  assert.equal(estimateOff('5', ''), null);
+  assert.equal(formatOff(null), '');
+});
+
+test('the tiebreaker orders equal Individual scores, and nothing else', () => {
+  const sheet = (id, n, tiebreaker) => ({ id, team: id.slice(0, 2), tiebreaker, answers: key20.map((a, i) => (i < n ? a : '')) });
+  const sheets = [
+    sheet('01A', 15, '1000'), sheet('01B', 15, ''), sheet('01C', 15, '1240'), sheet('01D', 15, 'lots'),
+    sheet('02A', 15, '1,260'), sheet('02B', 15, '9999'), sheet('02C', 16, ''), sheet('02D', 3, '1250'), sheet('03A', 15, '1250'),
+  ];
+  const students = [{ id: '03A', dq: true }];
+  const run = (answer) => individualStandings({ sheets, students, teams: [], key: { individual: key20, tiebreaker: [answer] }, settings: {} });
+  const rows = run('1250');
+  assert.deepEqual(rows.map((r) => [r.id, r.place, r.tiedWith, r.byTiebreaker]), [
+    ['02C', 1, 0, false], // a higher score wins without an estimate
+    ['01C', 2, 1, true], ['02A', 2, 1, true], // 10 under and 10 over are equally close
+    ['01A', 4, 0, true], ['02B', 5, 0, true],
+    ['01B', 6, 1, true], ['01D', 6, 1, true], // blank or unreadable: after everyone who gave one
+    ['02D', 8, 0, false], // an exact estimate adds no points
+    ['03A', null, 0, false],
+  ]);
+  assert.deepEqual(tieNotes(rows, '1250'), ['Same score as someone else, but no tiebreaker estimate: 01B, 01D. They place below those who gave one, so check their papers.']);
+  // Until the answer is in the key, equal scores share a place.
+  const before = run(null);
+  assert.deepEqual(before.slice(0, 8).map((r) => r.place), [1, 2, 2, 2, 2, 2, 2, 8]);
+  assert.ok(before.every((r) => !r.byTiebreaker));
+  assert.deepEqual(tieNotes(before, null), ['No tiebreaker answer in the key yet, so equal Individual scores share a place.']);
+  assert.deepEqual(tieNotes(rows.filter((r) => ['02C', '02D'].includes(r.id)), null), [], 'no ties, nothing to say');
+  // Team scores do not move.
+  assert.deepEqual([...teamIndividualScores(rows, {})].map(([t, x]) => [t, x.score]).sort(), [...teamIndividualScores(before, {})].map(([t, x]) => [t, x.score]).sort());
 });
 
 test('guts: problem numbers, points and standings', () => {
@@ -325,19 +371,25 @@ test('mysteryCheck: what a proctor may do', () => {
   assert.equal(nokey.ok, false);
 });
 
-test('combined team score uses the weights and best three', () => {
+test('combined team score: the packet rule, and changed weights', () => {
   const individualRows = [
     { id: '01A', team: '01', score: 10 }, { id: '01B', team: '01', score: 9 },
     { id: '01C', team: '01', score: 8 }, { id: '01D', team: '01', score: 1 },
     { id: '02A', team: '02', score: 20 },
   ];
-  const rows = combinedStandings({
+  const input = {
     teams: [{ team: '01', name: 'Kelp' }, { team: '02' }, { team: '03', dq: true }],
     individualRows,
     gutsRows: [{ team: '01', score: 30 }, { team: '02', score: 10 }],
     mysteryRows: [{ team: '01', score: 150.5 }, { team: '02', score: 0 }, { team: '03', score: 999 }],
-    settings: { w_individual: 3, w_guts: 1, w_mystery: 0.5 },
-  });
+  };
+  // Twice the sum of the members' Individual scores, plus Mystery Dive and Guts.
+  const packet = combinedStandings({ ...input, settings: {} });
+  assert.deepEqual(packet.map((r) => [r.team, r.individual, r.score]), [['01', 28, 28 * 2 + 30 + 150.5], ['02', 20, 50], ['03', 0, 999]]);
+  assert.equal(teamRule({}), '2 × the sum of the members’ Individual scores + Guts + Mystery Dive');
+  assert.equal(teamRule({ w_individual: 3, best_of: 3, w_guts: 0, w_mystery: 0.5 }), '3 × the sum of the best 3 Individual scores + 0.5 × Mystery Dive');
+
+  const rows = combinedStandings({ ...input, settings: { w_individual: 3, w_guts: 1, w_mystery: 0.5, best_of: 3 } });
   const t1 = rows.find((r) => r.team === '01');
   assert.equal(t1.individual, 27);
   assert.equal(t1.score, 27 * 3 + 30 + 75.25);

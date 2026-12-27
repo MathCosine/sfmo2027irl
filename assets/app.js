@@ -1,15 +1,15 @@
 // The grading portal: sign-in, the page frame and the router.
 
-import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.27.2';
-import { createStore } from './store.js?v=2026.12.27.2';
-import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.27.2';
-import { h, fill, confirmBox } from './ui.js?v=2026.12.27.2';
-import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.27.2';
-import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.27.2';
-import { mysteryScreen } from './screens-mystery.js?v=2026.12.27.2';
-import { resultsScreen } from './screens-results.js?v=2026.12.27.2';
-import { reportsScreen } from './screens-reports.js?v=2026.12.27.2';
-import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.27.2';
+import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.27.3';
+import { createStore } from './store.js?v=2026.12.27.3';
+import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.27.3';
+import { h, fill, confirmBox } from './ui.js?v=2026.12.27.3';
+import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.27.3';
+import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.27.3';
+import { mysteryScreen } from './screens-mystery.js?v=2026.12.27.3';
+import { resultsScreen } from './screens-results.js?v=2026.12.27.3';
+import { reportsScreen } from './screens-reports.js?v=2026.12.27.3';
+import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.27.3';
 
 const cfg = resolvedConfig(location.search);
 const root = document.getElementById('app');
@@ -406,10 +406,11 @@ function homeScreen({ store: st, me, demoSuffix: ds }) {
       ['individual', keyGaps(key.individual, s.individual_problems)],
       ['guts', keyGaps(key.guts, s.guts_sets * s.guts_per_set)],
       ['Mystery Dive', keyGaps(key.mystery, s.md_problems)],
+      ['tiebreaker', keyGaps(key.tiebreaker, 1)],
     ].filter(([, g]) => g.length);
     const warns = [];
     if (me.admin && !d.teams.length) warns.push(['No teams yet. ', h('a', { href: '#/admin/teams' }, 'Add the team numbers or import the roster')]);
-    if (me.admin && gaps.length) warns.push(['Answer key not finished: ', gaps.map(([r, g]) => `${r} ${g.length} missing`).join(' · '), '. ', h('a', { href: '#/admin/key' }, 'Fill it in')]);
+    if (me.admin && gaps.length) warns.push(['Answer key not finished: ', gaps.map(([r, g]) => (r === 'tiebreaker' ? 'tiebreaker missing' : `${r} ${g.length} missing`)).join(' · '), '. ', h('a', { href: '#/admin/key' }, 'Fill it in')]);
     const sig = JSON.stringify(warns.map((w) => w.filter((x) => typeof x === 'string')));
     if (warnEl.dataset.sig !== sig) {
       warnEl.dataset.sig = sig;

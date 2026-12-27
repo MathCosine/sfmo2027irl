@@ -1,10 +1,10 @@
 // What several screens share: scoring re-exported, sheet locks, drafts that
 // survive a reload, and a few small views.
 
-export * from './scoring.js?v=2026.12.27.2';
-export { plural } from './ui.js?v=2026.12.27.2';
-import { h } from './ui.js?v=2026.12.27.2';
-import { clockPhase, clockRemaining, formatClock, markAnswer } from './scoring.js?v=2026.12.27.2';
+export * from './scoring.js?v=2026.12.27.3';
+export { plural } from './ui.js?v=2026.12.27.3';
+import { h } from './ui.js?v=2026.12.27.3';
+import { clockPhase, clockRemaining, formatClock, markAnswer } from './scoring.js?v=2026.12.27.3';
 
 /**
  * Holds one sheet lock at a time and keeps it fresh while the sheet is open.

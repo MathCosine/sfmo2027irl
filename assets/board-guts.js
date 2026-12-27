@@ -1,10 +1,10 @@
 // The Guts projector board: in-person teams ranked by Guts score, paged when
 // they do not all fit, frozen near the end so the last minutes stay a surprise.
 
-import { startPolling, chrome } from './board-common.js?v=2026.12.27.2';
-import { rankRows, ordinal, clockPhase, clockRemaining, formatClock } from './scoring.js?v=2026.12.27.2';
-import { h, fill } from './ui.js?v=2026.12.27.2';
-import { rollText, countTo, flipSnapshot, flipPlay } from './motion.js?v=2026.12.27.2';
+import { startPolling, chrome } from './board-common.js?v=2026.12.27.3';
+import { rankRows, ordinal, clockPhase, clockRemaining, formatClock } from './scoring.js?v=2026.12.27.3';
+import { h, fill } from './ui.js?v=2026.12.27.3';
+import { rollText, countTo, flipSnapshot, flipPlay } from './motion.js?v=2026.12.27.3';
 
 const PAGE_MS = 12000;
 const $ = (id) => document.getElementById(id);

@@ -1,11 +1,11 @@
 // Entering papers: Individual sheets and Guts sets.
 
-import { h, fill, toast, confirmBox, enterMovesOn, fmtTime, plural } from './ui.js?v=2026.12.27.2';
+import { h, fill, toast, confirmBox, enterMovesOn, fmtTime, plural } from './ui.js?v=2026.12.27.3';
 import {
   parseStudentId, normTeam, markAnswer, gradeSheet, gradeGutsSet, gutsProblemNumber, keyGaps, teamSort,
-  lockKeeper, draftKeeper, sameAnswers, padAnswers, clockSummary, gutsShouldFreeze, MARK_WORD, MEMBER_LETTERS,
-} from './screens-common.js?v=2026.12.27.2';
-import { countTo, flashDone, flip, rollText, shake } from './motion.js?v=2026.12.27.2';
+  lockKeeper, draftKeeper, sameAnswers, padAnswers, clockSummary, gutsShouldFreeze, parseEstimate, MARK_WORD, MEMBER_LETTERS,
+} from './screens-common.js?v=2026.12.27.3';
+import { countTo, flashDone, flip, rollText, shake } from './motion.js?v=2026.12.27.3';
 
 const LOCK_RETRY_MS = 10000;
 
@@ -42,6 +42,7 @@ export function individualScreen({ store, cfg }) {
   let n = store.settings().individual_problems;
   let sel = null; // { id, team, member }
   let baseline = padAnswers([], n);
+  let baseTie = '';
   let loadedAt = null;
   let saving = false;
   let lastRetry = 0;
@@ -56,6 +57,9 @@ export function individualScreen({ store, cfg }) {
   const draftEl = h('div', { class: 'note', hidden: true });
   const grid = h('div', { class: 'answer-grid' });
   let boxes = [];
+  const tieBox = answerBox('Tiebreaker', 'Tiebreaker estimate');
+  const tieHint = h('span', { class: 'tie-hint', role: 'status' });
+  tieBox.input.addEventListener('input', () => onAnswerInput());
   const scoreEl = h('div', { class: 'score-line' });
   const msgEl = h('p', { class: 'form-error', role: 'alert', hidden: true });
   const saveBtn = h('button', { class: 'btn btn-primary btn-lg', type: 'button', onClick: () => save() }, 'Save sheet');
@@ -72,6 +76,7 @@ export function individualScreen({ store, cfg }) {
         whoEl),
       draftEl, lockEl, changedEl,
       grid,
+      h('div', { class: 'tie-row' }, tieBox.wrap, tieHint),
       scoreEl,
       msgEl,
       h('div', { class: 'row gap entry-actions' }, saveBtn, clearBtn, h('span', { class: 'grow' }), delBtn),
@@ -90,22 +95,31 @@ export function individualScreen({ store, cfg }) {
       b.input.value = vals[i] ?? '';
       b.input.addEventListener('input', onAnswerInput);
     });
-    enterMovesOn(boxes.map((b) => b.input), () => saveBtn.focus());
+    enterMovesOn([...boxes.map((b) => b.input), tieBox.input], () => saveBtn.focus());
     paint();
   }
 
   const answers = () => boxes.map((b) => b.input.value.trim());
-  const dirty = () => (sel && !sameAnswers(answers(), baseline, n) ? `The answers typed for ${sel.id} are not saved.` : null);
+  const tie = () => tieBox.input.value.trim();
+  const dirty = () => (sel && (tie() !== baseTie || !sameAnswers(answers(), baseline, n)) ? `The answers typed for ${sel.id} are not saved.` : null);
 
   function onAnswerInput() {
     paint();
-    if (sel) draft.save({ id: sel.id, answers: answers() });
+    if (sel) draft.save({ id: sel.id, answers: answers(), tiebreaker: tie() });
     msgEl.hidden = true;
   }
 
   function paint() {
     const key = store.key().individual;
     boxes.forEach((b, i) => paintBox(b, b.input.value, key[i]));
+    // An estimate is not right or wrong, but it has to be a number to count.
+    const unreadable = tie() !== '' && parseEstimate(tie()) === null;
+    tieBox.wrap.classList.toggle('mark-wrong', unreadable);
+    tieBox.markEl.textContent = unreadable ? '!' : '';
+    tieHint.classList.toggle('text-danger', unreadable);
+    tieHint.textContent = unreadable
+      ? 'Not a number, so it will not count as an estimate. Check the paper.'
+      : 'The estimate at the bottom of the sheet. It only decides ties.';
     const { score } = gradeSheet(answers(), key, n);
     const gaps = keyGaps(key, n).length;
     if (!scoreEl.firstChild) {
@@ -118,8 +132,9 @@ export function individualScreen({ store, cfg }) {
     scoreEl.querySelector('.score-gaps').textContent = gaps ? ` · ${plural(gaps, 'problem')} with no key yet, counted as not right for now` : '';
   }
 
-  function setBoxes(vals) {
+  function setBoxes(vals, tiebreaker = '') {
     boxes.forEach((b, i) => (b.input.value = vals[i] ?? ''));
+    tieBox.input.value = tiebreaker;
     paint();
   }
 
@@ -159,7 +174,8 @@ export function individualScreen({ store, cfg }) {
     saveBtn.disabled = Boolean(locked) || saving;
   }
 
-  async function select(p, presetAnswers) {
+  /** preset: { answers, tiebreaker } typed earlier and never saved. */
+  async function select(p, preset) {
     if (sel && p && p.id === sel.id) return;
     const warn = dirty();
     if (warn && !(await confirmBox({ title: 'Switch sheets?', body: `${warn} Switch anyway and lose them?`, ok: 'Switch', danger: true }))) {
@@ -173,9 +189,11 @@ export function individualScreen({ store, cfg }) {
     msgEl.hidden = true;
     const sheet = p && store.data.sheets.find((x) => x.id === p.id);
     baseline = padAnswers(sheet?.answers, n);
+    baseTie = sheet?.tiebreaker || '';
     loadedAt = sheet?.updated_at || null;
-    setBoxes(presetAnswers || baseline);
-    if (!presetAnswers && (!p || draft.read()?.id !== p.id)) draft.clear();
+    if (preset) setBoxes(preset.answers, preset.tiebreaker);
+    else setBoxes(baseline, baseTie);
+    if (!preset && (!p || draft.read()?.id !== p.id)) draft.clear();
     renderWho();
     renderLock();
     renderTodo();
@@ -230,15 +248,16 @@ export function individualScreen({ store, cfg }) {
       ok: 'Save anyway',
     }))) return;
     const vals = answers();
+    const estimate = tie();
     const existing = d.sheets.find((x) => x.id === sel.id);
-    if (!existing && vals.every((v) => v === '') &&
+    if (!existing && !estimate && vals.every((v) => v === '') &&
         !(await confirmBox({ title: 'Save a blank sheet?', body: `Every answer for ${sel.id} is empty. It will score 0.`, ok: 'Save blank sheet' }))) return;
     saving = true;
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
     const target = sel;
     try {
-      await store.saveSheet(target.id, target.team, vals);
+      await store.saveSheet(target.id, target.team, vals, estimate);
     } catch (e) {
       show(`Not saved. ${e.message}`);
       return;
@@ -255,6 +274,7 @@ export function individualScreen({ store, cfg }) {
     renderRecent();
     draft.clear();
     baseline = vals;
+    baseTie = estimate;
     await finish();
   }
 
@@ -263,6 +283,7 @@ export function individualScreen({ store, cfg }) {
     sel = null;
     locked = null;
     baseline = padAnswers([], n);
+    baseTie = '';
     idInput.value = '';
     setBoxes(baseline);
     changedEl.hidden = true;
@@ -278,6 +299,7 @@ export function individualScreen({ store, cfg }) {
     if (warn && !(await confirmBox({ title: 'Clear this sheet?', body: `${warn} Clear them?`, ok: 'Clear', danger: true }))) return;
     draft.clear();
     baseline = answers(); // nothing to protect any more
+    baseTie = tie();
     await finish();
   }
 
@@ -294,6 +316,7 @@ export function individualScreen({ store, cfg }) {
       toast(`Deleted the sheet for ${sel.id}.`);
       draft.clear();
       baseline = answers();
+      baseTie = tie();
       await finish();
     } catch (e) {
       msgEl.textContent = `Not deleted. ${e.message}`;
@@ -363,15 +386,15 @@ export function individualScreen({ store, cfg }) {
   function offerDraft() {
     const dr = draft.read();
     const p = dr && parseStudentId(dr.id);
-    if (!p || dr.answers.every((v) => !v)) return;
+    if (!p || (!dr.tiebreaker && dr.answers.every((v) => !v))) return;
     const saved = store.data.sheets.find((x) => x.id === p.id);
-    if (saved && sameAnswers(saved.answers, dr.answers, n)) {
+    if (saved && (saved.tiebreaker || '') === (dr.tiebreaker || '') && sameAnswers(saved.answers, dr.answers, n)) {
       draft.clear();
       return;
     }
     fill(draftEl,
       `Answers typed for ${p.id} at ${fmtTime(new Date(dr.at).toISOString())} were never saved. `,
-      h('button', { class: 'btn btn-sm', type: 'button', onClick: () => { draftEl.hidden = true; idInput.value = p.id; select(p, padAnswers(dr.answers, n)); } }, 'Bring them back'),
+      h('button', { class: 'btn btn-sm', type: 'button', onClick: () => { draftEl.hidden = true; idInput.value = p.id; select(p, { answers: padAnswers(dr.answers, n), tiebreaker: dr.tiebreaker }); } }, 'Bring them back'),
       ' ',
       h('button', { class: 'btn btn-sm btn-quiet', type: 'button', onClick: () => { draftEl.hidden = true; draft.clear(); } }, 'Throw away'));
     draftEl.hidden = false;
@@ -403,7 +426,8 @@ export function individualScreen({ store, cfg }) {
         if (at !== loadedAt && !saving) {
           if (!dirty()) {
             baseline = padAnswers(sheet?.answers, n);
-            setBoxes(baseline);
+            baseTie = sheet?.tiebreaker || '';
+            setBoxes(baseline, baseTie);
           } else {
             changedEl.hidden = false;
             changedEl.textContent = sheet

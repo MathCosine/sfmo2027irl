@@ -170,6 +170,77 @@ await check('individual: any student on a listed team, a prompt for one not on t
   await toastText(page, /Saved 01B/);
 });
 
+await check('tiebreaker: the box, the answer, and the places it decides', async (page) => {
+  await signIn(page);
+  await setTeamNumbers(page, '1-3');
+  await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
+  await go(page, 'admin/key');
+  await page.fill('input[aria-label="Individual problem 1"]', '3');
+  await page.click('text=Save Individual key');
+  await toastText(page, /Saved 1 answer in the Individual key/);
+
+  await go(page, 'individual');
+  const enter = async (id, estimate) => {
+    await page.fill('#ind-id', id);
+    await page.press('#ind-id', 'Enter');
+    await page.fill('.ans-input >> nth=0', '3');
+    // Enter on problem 20 goes to the estimate, and from there to Save.
+    await page.focus('input[aria-label="Problem 20"]');
+    await page.keyboard.press('Enter');
+    if (estimate) await page.keyboard.type(estimate);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await toastText(page, new RegExp(`Saved ${id}: 1`));
+    await page.waitForFunction(() => document.querySelector('#ind-id').value === '');
+    expect((await page.inputValue('input[aria-label="Tiebreaker estimate"]')) === '', 'the box should empty after saving');
+  };
+  await enter('01A', '900');
+  await enter('02A', '1,300');
+  await enter('03A', '');
+
+  // Something that is not a number says so. A saved estimate comes back.
+  await page.fill('#ind-id', '02A');
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Tiebreaker estimate"]').value === '1,300');
+  await page.fill('input[aria-label="Tiebreaker estimate"]', 'about 5');
+  await page.waitForSelector('.tie-hint.text-danger:has-text("Not a number")');
+  await page.fill('input[aria-label="Tiebreaker estimate"]', '1,300');
+  await page.waitForSelector('.tie-hint:not(.text-danger)');
+
+  const places = async () => {
+    await go(page, 'results');
+    await page.click('.tabs button:has-text("Individual")');
+    await page.waitForSelector('.results-body tbody tr');
+    return page.$$eval('.results-body tbody tr', (trs) => trs.map((tr) => `${tr.children[0].textContent} ${tr.children[1].textContent}`).join(', '));
+  };
+  let got = await places();
+  expect(got === '1st 01A, 1st 02A, 1st 03A', `before the answer: ${got}`);
+  await page.waitForSelector('.note-warn:has-text("No tiebreaker answer in the key yet")');
+
+  await go(page, 'admin/key');
+  await page.fill('input[aria-label="Tiebreaker answer"]', 'twelve');
+  expect(await page.isDisabled('text=Save tiebreaker answer'), 'the answer has to be a number');
+  await page.fill('input[aria-label="Tiebreaker answer"]', '1250');
+  await page.click('text=Save tiebreaker answer');
+  await toastText(page, /Saved the tiebreaker answer/);
+  got = await places();
+  expect(got === '1st 02A, 2nd 01A, 3rd 03A', `after the answer: ${got}`);
+  await page.waitForSelector('.note-warn:has-text("no tiebreaker estimate: 03A")');
+  await page.waitForSelector('td:has-text("1,300 · off by 50")');
+});
+
+await check('individual: an estimate typed but not saved survives a reload', async (page) => {
+  await signIn(page);
+  await setTeamNumbers(page, '1-3');
+  await page.waitForFunction(() => document.querySelectorAll('.team-row').length === 3);
+  await go(page, 'individual');
+  await page.fill('#ind-id', '01A');
+  await page.fill('input[aria-label="Tiebreaker estimate"]', '77');
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await page.click('text=Bring them back');
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Tiebreaker estimate"]').value === '77');
+});
+
 await check('guts: save a set', async (page) => {
   await signIn(page);
   await loadSample(page);

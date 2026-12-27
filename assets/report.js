@@ -7,8 +7,8 @@
 // in the charts, never by ID or name, teammates included.
 
 import {
-  withDefaults, individualStandings, gutsStandings, mysteryStandings, combinedStandings, keyGaps, ordinal, formatClock, toCsv, teamSort,
-} from './scoring.js?v=2026.12.27.2';
+  withDefaults, individualStandings, gutsStandings, mysteryStandings, combinedStandings, tieNotes, teamRule, parseEstimate, keyGaps, ordinal, formatClock, toCsv, teamSort,
+} from './scoring.js?v=2026.12.27.3';
 
 const round1 = (x) => Math.round(x * 10) / 10;
 const num = (x) => String(Math.round(Number(x) * 100) / 100);
@@ -105,7 +105,7 @@ export function buildReports({ teams, students, sheets, gutsSets, events, key, s
     const part = (k, score, detail) => ({ score, detail, ...standing(score, values[k]) });
     return [r.team, {
       total: part('total', r.score, ''),
-      individual: part('individual', r.individual, `Best ${s.best_of} scores added up`),
+      individual: part('individual', r.individual, s.best_of < 4 ? `Best ${s.best_of} scores added up` : 'Members’ scores added up'),
       guts: part('guts', r.guts, `${g?.solved ?? 0} of ${s.guts_sets * s.guts_per_set} right`),
       mystery: part('mystery', r.mystery, m?.sunk
         ? `Hit Rock Bottom at ${formatClock(m.sunkAt ?? 0)}`
@@ -121,7 +121,9 @@ export function buildReports({ teams, students, sheets, gutsSets, events, key, s
       id, team, name,
       teamName: teamById.get(team)?.name || '',
       status: dq ? 'dq' : sheet ? 'ok' : 'nopaper',
-      individual: sheet && !dq ? { score: sheet.score, marks: sheet.marks, ...standing(sheet.score, scores) } : null,
+      individual: sheet && !dq
+        ? { score: sheet.score, marks: sheet.marks, place: sheet.place, of: scores.length, tiedWith: sheet.tiedWith, byTiebreaker: sheet.byTiebreaker }
+        : null,
       results: teamResults.get(team) || null,
     });
   };
@@ -130,6 +132,7 @@ export function buildReports({ teams, students, sheets, gutsSets, events, key, s
 
   return {
     settings: s,
+    byTiebreaker: papers.some((r) => r.byTiebreaker),
     people: [...people.values()].sort((a, b) => idSort(a.id, b.id)),
     individual: { values: scores, stats: summary(scores), right },
     teams: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { values: v, stats: summary(v) }])),
@@ -169,6 +172,9 @@ export function reportProblems({ teams, students, sheets, gutsSets, events, key,
   ]);
   const idle = (teams || []).filter((t) => !t.dq && !active.has(t.team)).map((t) => t.team).sort(teamSort);
   if (idle.length) check.push(`Teams with nothing entered: ${some(idle)}. They still count in the team charts and places. If they did not come, take them off in Admin → Teams.`);
+  const answer = key.tiebreaker?.[0];
+  const ties = tieNotes(individualStandings({ sheets, students, teams, key, settings: s }), answer);
+  (parseEstimate(answer) === null ? notFinal : check).push(...ties);
   const dq = (students || []).filter(isDq).map((x) => x.id).sort(idSort);
   if (dq.length) check.push(`Disqualified, so no report: ${some(dq)}.`);
   return { notFinal, check };
@@ -225,7 +231,7 @@ export function fit(s, max) {
 }
 
 const placeText = (r) => `${ordinal(r.place)} of ${r.of}`;
-const tieText = (r) => (r.tiedWith ? `tied with ${count(r.tiedWith, 'other')}` : '');
+const tieText = (r) => (r.tiedWith ? `tied with ${count(r.tiedWith, 'other')}` : r.byTiebreaker ? 'placed by the tiebreaker' : '');
 
 export function reportPage(data, person) {
   const s = data.settings;
@@ -368,7 +374,7 @@ export function reportPage(data, person) {
   // How to read it
   line([[L, 744], [R, 744]]);
   text(L, 757, 'In each chart, a bar’s height is how many competitors or teams scored there. The blue bar is the one with your score or your team’s.', 7.5, { fill: GREY });
-  text(L, 768, `Team total = ${num(s.w_individual)} × individual (best ${s.best_of} of 4 scores) + ${num(s.w_guts)} × Guts + ${num(s.w_mystery)} × Mystery Dive. Equal scores share a place.`, 7.5, { fill: GREY });
+  text(L, 768, `Team total = ${teamRule(s)}. ${data.byTiebreaker ? 'Equal Individual scores go by the tiebreaker.' : 'Equal scores share a place.'}`, 7.5, { fill: GREY });
   return ops;
 }
 

@@ -161,6 +161,22 @@ await check('staff enter sheets and guts sets, stamped with their own name', asy
   await as(STAFF2, `update sheets set answers = '{1,2,3,4}' where id = '01A'`);
   assert.equal((await asRows(STAFF, `select entered_by from sheets where id = '01A'`))[0].entered_by, 'Rylan Zhang', 'the last person to save it');
   await refused(as(STAFF, `insert into sheets (id, team) values ('1A','01')`), /check constraint/);
+  // The tiebreaker estimate is saved as written, and saving answers alone leaves it be.
+  await as(STAFF, `update sheets set tiebreaker = '1,250' where id = '01A'`);
+  await as(STAFF, `insert into sheets (id, team, answers) values ('01A','01','{1,2,3,4}') on conflict (id) do update set answers = excluded.answers`);
+  assert.equal((await asRows(STAFF, `select tiebreaker from sheets where id = '01A'`))[0].tiebreaker, '1,250');
+});
+await check('the tiebreaker answer: one row, only admins change it, never on a public board', async () => {
+  const r = await as(STAFF, `update answer_key set answer = '1' where round = 'tiebreaker'`);
+  assert.equal(r.rowCount, 0);
+  await as(ADMIN, `insert into answer_key (round, problem, answer) values ('tiebreaker', 1, '987654') on conflict (round, problem) do update set answer = excluded.answer`);
+  assert.deepEqual(indexKey(await asRows(STAFF, 'select * from answer_key')).tiebreaker, ['987654']);
+  for (const fn of ['guts_board', 'mystery_board']) assert.ok(!JSON.stringify(await asRows(ANON, `select ${fn}() b`)).includes('987654'), fn);
+  await refused(as(ADMIN, `insert into answer_key (round, problem) values ('bogus', 1)`), /check constraint/);
+});
+await check('a new database starts with the packet\'s team score', async () => {
+  const s = (await asRows(STAFF, 'select w_individual, w_guts, w_mystery, best_of from settings'))[0];
+  assert.deepEqual([s.w_individual, s.w_guts, s.w_mystery, s.best_of].map(Number), [2, 1, 1, 4]);
 });
 
 console.log('locks');
@@ -405,7 +421,7 @@ await check('clear_results keeps the key, teams and settings', async () => {
   assert.equal(await n('teams'), 6);
   assert.equal(await n('students'), 2);
   assert.equal(await n('staff'), 3, 'accounts are not results');
-  assert.equal((await pool.query(`select count(*)::int n from answer_key where answer is not null`)).rows[0].n, 59);
+  assert.equal((await pool.query(`select count(*)::int n from answer_key where answer is not null`)).rows[0].n, 60);
 });
 
 await check('a full contest takes about 1 MB', async () => {

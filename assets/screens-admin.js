@@ -1,12 +1,12 @@
 // Admin pages: answer key, teams and students, clocks and boards, settings,
 // and accounts.
 
-import { h, fill, toast, confirmBox, showBox, copyText, makePassword, fmtNum, plural, ago } from './ui.js?v=2026.12.27.2';
+import { h, fill, toast, confirmBox, showBox, copyText, makePassword, fmtNum, plural, ago } from './ui.js?v=2026.12.27.3';
 import {
   keyIsSet, normTeam, parseStudentId, parseRoster, parseTeamList, compactTeamList, teamSort, gutsProblemNumber, clockElapsed, clockSummary,
-  formatClock, gutsShouldFreeze, loginFor, MEMBER_LETTERS,
-} from './screens-common.js?v=2026.12.27.2';
-import { shake, flashDone, rollText } from './motion.js?v=2026.12.27.2';
+  formatClock, gutsShouldFreeze, loginFor, parseEstimate, MEMBER_LETTERS,
+} from './screens-common.js?v=2026.12.27.3';
+import { shake, flashDone, rollText } from './motion.js?v=2026.12.27.3';
 
 const ROLE_LABEL = { admin: 'Admin', grader: 'Grader', volunteer: 'Parent volunteer' };
 
@@ -31,6 +31,7 @@ export function keyScreen({ store }) {
     const s = store.settings();
     const defs = [
       { round: 'individual', title: 'Individual', count: s.individual_problems },
+      { round: 'tiebreaker', title: 'Tiebreaker', count: 1, single: true },
       { round: 'guts', title: 'Guts', count: s.guts_sets * s.guts_per_set, groups: s.guts_sets, per: s.guts_per_set, points: s.guts_points },
       { round: 'mystery', title: 'Mystery Dive', count: s.md_problems },
     ];
@@ -41,18 +42,23 @@ export function keyScreen({ store }) {
   function section(def) {
     const saved = store.key()[def.round];
     const inputs = Array.from({ length: def.count }, (_, i) => {
-      const inp = h('input', { class: 'input key-input', autocomplete: 'off', spellcheck: 'false', maxlength: 200, 'aria-label': `${def.title} problem ${i + 1}` });
+      const inp = h('input', { class: 'input key-input', autocomplete: 'off', spellcheck: 'false', maxlength: 200, 'aria-label': def.single ? `${def.title} answer` : `${def.title} problem ${i + 1}` });
       inp.value = saved[i] ?? '';
       inp.dataset.orig = inp.value;
       inp.addEventListener('input', refresh);
       return inp;
     });
     const status = h('span', { class: 'muted' });
-    const saveBtn = h('button', { class: 'btn btn-primary', type: 'button', disabled: true }, `Save ${def.title} key`);
+    const saveLabel = def.single ? `Save ${def.title.toLowerCase()} answer` : `Save ${def.title} key`;
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'button', disabled: true }, saveLabel);
     const paste = h('textarea', { class: 'input', rows: 6, placeholder: 'One answer per line, problem 1 first' });
     const cell = (i) => h('label', { class: 'key-cell' }, h('span', { class: 'ans-n' }, String(i + 1)), inputs[i]);
     let grid;
-    if (def.groups) {
+    if (def.single) {
+      grid = h('div', null,
+        h('p', { class: 'muted' }, 'The number students estimate at the end of the Individual sheet. Among equal Individual scores, the closest estimate places higher, whether it is over or under.'),
+        h('div', { class: 'key-grid' }, h('div', { class: 'key-cell' }, inputs[0])));
+    } else if (def.groups) {
       grid = h('div', { class: 'key-groups' }, Array.from({ length: def.groups }, (_, g) => h('div', { class: 'key-group' },
         h('div', { class: 'key-group-head' }, `Set ${g + 1} · ${plural(def.points[g], 'point')} each`),
         h('div', { class: 'key-grid' }, Array.from({ length: def.per }, (_, j) => cell(gutsProblemNumber(g + 1, j, { guts_per_set: def.per, guts_sets: def.groups }) - 1))))));
@@ -63,8 +69,12 @@ export function keyScreen({ store }) {
       const changed = inputs.filter((x) => x.value.trim() !== x.dataset.orig.trim());
       inputs.forEach((x) => x.classList.toggle('changed', x.value.trim() !== x.dataset.orig.trim()));
       const missing = inputs.filter((x) => !keyIsSet(x.value)).length;
-      status.textContent = `${missing ? `${missing} of ${def.count} not filled in` : `All ${def.count} filled in`}${changed.length ? ` · ${changed.length} unsaved` : ''}`;
-      saveBtn.disabled = !changed.length;
+      const notNumber = Boolean(def.single) && !missing && parseEstimate(inputs[0].value) === null;
+      status.classList.toggle('text-danger', notNumber);
+      if (notNumber) status.textContent = 'This has to be one number';
+      else if (def.single) status.textContent = `${missing ? 'Not filled in' : 'Filled in'}${changed.length ? ' · unsaved' : ''}`;
+      else status.textContent = `${missing ? `${missing} of ${def.count} not filled in` : `All ${def.count} filled in`}${changed.length ? ` · ${changed.length} unsaved` : ''}`;
+      saveBtn.disabled = !changed.length || notNumber;
     }
     saveBtn.addEventListener('click', async () => {
       const rows = inputs.map((x, i) => ({ x, i })).filter(({ x }) => x.value.trim() !== x.dataset.orig.trim())
@@ -74,11 +84,11 @@ export function keyScreen({ store }) {
       try {
         await store.saveKey(rows);
         inputs.forEach((x) => (x.dataset.orig = x.value.trim()));
-        toast(`Saved ${plural(rows.length, 'answer')} in the ${def.title} key.`);
+        toast(def.single ? 'Saved the tiebreaker answer.' : `Saved ${plural(rows.length, 'answer')} in the ${def.title} key.`);
       } catch (e) {
         toast(`Not saved. ${e.message}`, 'error');
       } finally {
-        saveBtn.textContent = `Save ${def.title} key`;
+        saveBtn.textContent = saveLabel;
         refresh();
       }
     });
@@ -107,7 +117,7 @@ export function keyScreen({ store }) {
     return h('section', { class: 'card' },
       h('div', { class: 'row between wrap' }, h('h2', null, def.title), status),
       grid,
-      h('details', { class: 'paste' }, h('summary', null, 'Paste a list instead'), paste,
+      def.single ? null : h('details', { class: 'paste' }, h('summary', null, 'Paste a list instead'), paste,
         h('button', { class: 'btn', type: 'button', onClick: fillFromPaste }, 'Fill the boxes')),
       h('div', { class: 'row gap' }, saveBtn));
   }
@@ -632,7 +642,7 @@ export function clocksScreen({ store, demoSuffix }) {
 const NUM_FIELDS = [
   { group: 'Individual', fields: [
     ['individual_problems', 'Problems on a sheet', { int: true, min: 1, max: 100 }],
-    ['best_of', 'Individual scores that count for a team', { int: true, min: 1, max: 4 }],
+    ['best_of', 'Members whose scores count for a team (4 is everyone)', { int: true, min: 1, max: 4 }],
   ] },
   { group: 'Guts', fields: [
     ['guts_sets', 'Sets', { int: true, min: 1, max: 20 }],

@@ -33,10 +33,10 @@ create table if not exists settings (
   md_sabotage         numeric  not null default 10,
   md_nuke             numeric  not null default 100,
   md_salvage          numeric  not null default 10,
-  w_individual        numeric  not null default 3,
+  w_individual        numeric  not null default 2,
   w_guts              numeric  not null default 1,
   w_mystery           numeric  not null default 1,
-  best_of             smallint not null default 3,
+  best_of             smallint not null default 4,
   updated_at          timestamptz not null default now()
 );
 insert into settings (id) values (1) on conflict (id) do nothing;
@@ -63,15 +63,19 @@ on conflict (round) do nothing;
 
 -- -----------------------------------------------------------------------------
 -- Answer key. Text, so fractions and radicals work; "|" separates accepted
--- alternatives. Guts point values live in settings.guts_points.
+-- alternatives. Guts point values live in settings.guts_points. 'tiebreaker'
+-- has one row: the number the Individual sheet asks students to estimate.
 -- -----------------------------------------------------------------------------
 create table if not exists answer_key (
-  round      text     not null check (round in ('individual', 'guts', 'mystery')),
+  round      text     not null,
   problem    smallint not null check (problem >= 1),
   answer     text,
   updated_at timestamptz not null default now(),
   primary key (round, problem)
 );
+alter table answer_key drop constraint if exists answer_key_round_check;
+alter table answer_key add constraint answer_key_round_check
+  check (round in ('individual', 'guts', 'mystery', 'tiebreaker'));
 
 -- -----------------------------------------------------------------------------
 -- Roster: teams "07" and students "07A".
@@ -98,9 +102,11 @@ create table if not exists sheets (
   id         text primary key check (id ~ '^\d{2,3}[A-D]$'),
   team       text not null,
   answers    text[] not null default '{}',
+  tiebreaker text not null default '',   -- the student's estimate, as written
   entered_by text not null default '',
   updated_at timestamptz not null default now()
 );
+alter table sheets add column if not exists tiebreaker text not null default '';
 
 create table if not exists guts_sets (
   team       text     not null check (team ~ '^\d{2,3}$'),
@@ -762,3 +768,4 @@ insert into answer_key (round, problem)
 select 'guts', g from generate_series(1, 24) g on conflict do nothing;
 insert into answer_key (round, problem)
 select 'mystery', g from generate_series(1, 15) g on conflict do nothing;
+insert into answer_key (round, problem) values ('tiebreaker', 1) on conflict do nothing;

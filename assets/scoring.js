@@ -22,10 +22,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   md_sabotage: 10,
   md_nuke: 100,
   md_salvage: 10,
-  w_individual: 3,
+  // A team's total: twice the sum of its members' Individual scores, plus Guts
+  // and Mystery Dive (the rule in the competitor packet).
+  w_individual: 2,
   w_guts: 1,
   w_mystery: 1,
-  best_of: 3,
+  best_of: 4, // how many members' scores count; 4 is everyone
 });
 
 export function withDefaults(settings) {
@@ -172,9 +174,9 @@ export function markAnswer(given, key) {
   return alts.includes(g) ? 'right' : 'wrong';
 }
 
-/** Key rows -> { individual: [..], guts: [..], mystery: [..] }, 1-indexed by problem. */
+/** Key rows -> { individual: [..], guts: [..], mystery: [..], tiebreaker: [answer] }, problem 1 first. */
 export function indexKey(rows) {
-  const out = { individual: [], guts: [], mystery: [] };
+  const out = { individual: [], guts: [], mystery: [], tiebreaker: [] };
   for (const r of rows || []) {
     if (!out[r.round]) continue;
     out[r.round][r.problem - 1] = r.answer ?? null;
@@ -233,14 +235,57 @@ export function gradeSheet(answers, keyList, count) {
   return { score, marks };
 }
 
+// The Individual sheet ends with a tiebreaker: estimate a number. Among equal
+// scores the closest estimate, over or under, places higher. Estimates are held
+// as whole counts of 10^-ESTIMATE_DP, so equally close ones compare as equal.
+const ESTIMATE_DP = 30;
+
+/** "1,250", " $1250 " or "-3.5" as an exact BigInt; null if it is not a plain number. */
+export function parseEstimate(raw) {
+  let s = normAnswer(raw);
+  if (/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) s = normAnswer(s.replace(/,/g, ''));
+  const m = /^(-?)(\d+)\.?(\d*)$/.exec(s);
+  if (!m) return null;
+  const n = BigInt(m[2] + m[3].padEnd(ESTIMATE_DP, '0').slice(0, ESTIMATE_DP));
+  return m[1] ? -n : n;
+}
+
+/** How far an estimate is from the answer, exactly; null if either is missing. */
+export function estimateOff(estimate, answer) {
+  const a = parseEstimate(estimate);
+  const b = parseEstimate(answer);
+  if (a === null || b === null) return null;
+  return a > b ? a - b : b - a;
+}
+
+/** The distance in ordinary digits: "1250" or "0.1"; '' for none. */
+export function formatOff(off) {
+  if (off === null || off === undefined) return '';
+  const digits = String(off).padStart(ESTIMATE_DP + 1, '0');
+  const frac = digits.slice(-ESTIMATE_DP).replace(/0+$/, '');
+  return digits.slice(0, -ESTIMATE_DP) + (frac ? `.${frac}` : '');
+}
+
+/** Closest first; no readable estimate last. */
+function compareOff(a, b) {
+  if (a === null || b === null) return (a === null) - (b === null);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
- * Every entered sheet, scored and ranked. Disqualified students (or students
- * on a disqualified team) are listed but not ranked.
+ * Every entered sheet, scored and ranked: by score, then by the tiebreaker once
+ * its answer is in the key. Still equal after that means a shared place.
+ * Disqualified students (or students on a disqualified team) are listed but not
+ * ranked.
+ *
+ * tiedWith: how many others share the place. byTiebreaker: others had the same
+ * score, and the tiebreaker put them in a different place.
  */
 export function individualStandings({ sheets, students, teams, key, settings }) {
   const s = withDefaults(settings);
   const studentById = new Map((students || []).map((x) => [x.id, x]));
   const teamById = new Map((teams || []).map((t) => [t.team, t]));
+  const answer = key.tiebreaker?.[0];
   const rows = (sheets || []).map((sh) => {
     const st = studentById.get(sh.id);
     const tm = teamById.get(sh.team);
@@ -252,17 +297,47 @@ export function individualStandings({ sheets, students, teams, key, settings }) 
       teamName: tm?.name || '',
       score,
       marks,
+      estimate: sh.tiebreaker || '',
+      off: estimateOff(sh.tiebreaker, answer),
+      tiedWith: 0,
+      byTiebreaker: false,
       dq: Boolean(st?.dq || tm?.dq),
       onRoster: Boolean(st),
       entered_by: sh.entered_by || '',
     };
   });
   const ranked = rankRows(
-    rows.filter((r) => !r.dq).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)),
+    rows.filter((r) => !r.dq).sort((a, b) => b.score - a.score || compareOff(a.off, b.off) || a.id.localeCompare(b.id)),
+    (r) => `${r.score}/${r.off}`,
   );
+  const sameScore = countBy(ranked, (r) => r.score);
+  const samePlace = countBy(ranked, (r) => r.place);
+  for (const r of ranked) {
+    r.tiedWith = samePlace.get(r.place) - 1;
+    r.byTiebreaker = sameScore.get(r.score) > samePlace.get(r.place);
+  }
   const dq = rows.filter((r) => r.dq).sort((a, b) => a.id.localeCompare(b.id));
   dq.forEach((r) => (r.place = null));
   return [...ranked, ...dq];
+}
+
+/** What stands between the entered papers and settled Individual places. */
+export function tieNotes(individualRows, answer) {
+  const ranked = individualRows.filter((r) => !r.dq);
+  const same = countBy(ranked, (r) => r.score);
+  const equal = ranked.filter((r) => same.get(r.score) > 1);
+  if (!equal.length) return [];
+  if (parseEstimate(answer) === null) return ['No tiebreaker answer in the key yet, so equal Individual scores share a place.'];
+  const none = equal.filter((r) => r.off === null).map((r) => r.id);
+  if (!none.length) return [];
+  const list = none.length > 12 ? `${none.slice(0, 12).join(', ')} and ${none.length - 12} more` : none.join(', ');
+  return [`Same score as someone else, but no tiebreaker estimate: ${list}. They place below those who gave one, so check their papers.`];
+}
+
+function countBy(rows, valueOf) {
+  const n = new Map();
+  for (const r of rows) n.set(valueOf(r), (n.get(valueOf(r)) || 0) + 1);
+  return n;
 }
 
 /** Per team: the sum of its best `best_of` members (disqualified members excluded). */
@@ -617,6 +692,18 @@ export function mysteryCheck({ team, problem, answer, key, events, settings, atE
 // ---------------------------------------------------------------------------
 // Combined team score
 // ---------------------------------------------------------------------------
+
+/** "2 × the sum of the members’ Individual scores + Guts + Mystery Dive" */
+export function teamRule(settings) {
+  const s = withDefaults(settings);
+  const individual = s.best_of >= MEMBER_LETTERS.length
+    ? 'the sum of the members’ Individual scores'
+    : s.best_of === 1 ? 'the best Individual score' : `the sum of the best ${s.best_of} Individual scores`;
+  return [[s.w_individual, individual], [s.w_guts, 'Guts'], [s.w_mystery, 'Mystery Dive']]
+    .filter(([w]) => Number(w) !== 0)
+    .map(([w, name]) => (Number(w) === 1 ? name : `${round2(Number(w))} × ${name}`))
+    .join(' + ') || '0';
+}
 
 export function combinedStandings({ teams, individualRows, gutsRows, mysteryRows, settings }) {
   const s = withDefaults(settings);

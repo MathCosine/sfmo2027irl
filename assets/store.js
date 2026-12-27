@@ -7,7 +7,7 @@
 import {
   loginFor, clockElapsed, gutsShouldFreeze, gutsStandings, indexKey, withDefaults,
   normTeam, markAnswer, mysteryReplay, MYSTERY_KINDS, STAFF_EVENTS, WINDOW_EVENTS, STAFF_DEFAULTS,
-} from './scoring.js?v=2026.12.27.2';
+} from './scoring.js?v=2026.12.27.3';
 
 const SUPABASE_JS = new URL('./vendor/supabase-js-2.45.4/supabase.js', import.meta.url).href;
 
@@ -322,8 +322,8 @@ async function liveStore(cfg) {
     return data;
   }
 
-  store.saveSheet = async (id, team, answers) => {
-    const row = await call(client.from('sheets').upsert({ id, team, answers }).select().single());
+  store.saveSheet = async (id, team, answers, tiebreaker = '') => {
+    const row = await call(client.from('sheets').upsert({ id, team, answers, tiebreaker }).select().single());
     store.patch('sheets', row);
     return row;
   };
@@ -442,6 +442,7 @@ function demoSeed() {
   for (let p = 1; p <= s.individual_problems; p++) keyRows.push({ round: 'individual', problem: p, answer: null });
   for (let p = 1; p <= s.guts_sets * s.guts_per_set; p++) keyRows.push({ round: 'guts', problem: p, answer: null });
   for (let p = 1; p <= s.md_problems; p++) keyRows.push({ round: 'mystery', problem: p, answer: null });
+  keyRows.push({ round: 'tiebreaker', problem: 1, answer: null });
   return {
     settings: { ...s, guts_snapshot: null, guts_frozen_at: null, updated_at: now },
     clocks: {
@@ -616,10 +617,10 @@ function demoStore(cfg) {
 
   const stampName = () => meRow()?.name || '';
 
-  store.saveSheet = async (id, team, answers) => {
+  store.saveSheet = async (id, team, answers, tiebreaker = '') => {
     await tick();
     requireStaff();
-    const row = { id, team, answers: [...answers], entered_by: stampName(), updated_at: new Date().toISOString() };
+    const row = { id, team, answers: [...answers], tiebreaker, entered_by: stampName(), updated_at: new Date().toISOString() };
     db.sheets = db.sheets.filter((s) => s.id !== id).concat(row);
     publish('sheets');
     return row;
@@ -884,7 +885,7 @@ function demoStore(cfg) {
     const names = ['Kelp Forest', 'Pressure Point', 'Deep End', 'Anglerfish', 'Ballast', 'Trench Divers', 'Sonar', 'Coral Reef', 'Tidepool', 'Undertow', 'Abyssal Plain', 'Periscope'];
     const first = ['Ava', 'Ben', 'Chloe', 'Dev', 'Ella', 'Finn', 'Grace', 'Hugo', 'Isla', 'Jay', 'Kai', 'Lena', 'Max', 'Nora', 'Owen', 'Priya'];
     const last = ['Chen', 'Patel', 'Kim', 'Garcia', 'Nguyen', 'Singh', 'Lopez', 'Wang', 'Shah', 'Park'];
-    fresh.keyRows = fresh.keyRows.map((r) => ({ ...r, answer: String(r.round === 'individual' ? r.problem * 3 : r.round === 'guts' ? 100 + r.problem : 200 + r.problem) }));
+    fresh.keyRows = fresh.keyRows.map((r) => ({ ...r, answer: String({ individual: r.problem * 3, guts: 100 + r.problem, mystery: 200 + r.problem, tiebreaker: 1250 }[r.round]) }));
     let n = 0;
     names.forEach((name, i) => {
       const team = normTeam(i + 1);
@@ -895,9 +896,10 @@ function demoStore(cfg) {
       });
     });
     const rnd = (() => { let x = 11; return () => (x = (x * 48271) % 2147483647) / 2147483647; })();
-    for (const st of fresh.students.slice(0, 30)) {
+    for (const [i, st] of fresh.students.slice(0, 30).entries()) {
       fresh.sheets.push({
         id: st.id, team: st.team, entered_by: 'Demo Grader', updated_at: new Date().toISOString(),
+        tiebreaker: i % 9 === 8 ? '' : String(400 + ((i * 370) % 1900)),
         answers: Array.from({ length: s.individual_problems }, (_, i) => (rnd() < 0.85 - i * 0.03 ? String((i + 1) * 3) : rnd() < 0.5 ? '' : String(i + 7))),
       });
     }

@@ -15,12 +15,18 @@ It is a static site with no build step. Data lives in the Supabase project
 
 | Round | What is entered | Score |
 | --- | --- | --- |
-| Individual (20 problems, 60 min) | Each student's 20 answers, by student ID such as `07A` | 1 point per correct answer |
+| Individual (20 problems, 60 min) | Each student's 20 answers and tiebreaker estimate, by student ID such as `07A` | 1 point per correct answer |
 | Guts (6 sets of 4, 60 min) | Each team's answers, one set at a time | Points per set are set in Admin → Settings (default 1 to 6) |
 | Mystery Dive (team round, 15 problems, 45 min) | Each answer a team hands in | See below |
 
-**Teams overall** = 3 × (best 3 of 4 individual scores) + 1 × Guts + 1 × Mystery Dive.
-The weights are in Admin → Settings.
+**Teams overall** = 2 × the sum of the members' Individual scores + Guts + Mystery Dive,
+as in the competitor packet. The weights are in Admin → Settings.
+
+**Individual tiebreaker.** The Individual sheet ends with a number to estimate.
+Its answer goes in Admin → Answer key → Tiebreaker. Among students with the same
+score, the closest estimate places higher, whether it is over or under. Someone
+who gave no estimate places after those who did. Equally close estimates share the
+place. The tiebreaker never changes a score, so it does not affect team totals.
 
 **Mystery Dive.** Every team starts at 200. A score drops 0.01 points a second
 while the round clock runs. For each correct answer the team chooses:
@@ -58,8 +64,9 @@ Admin → Reports makes a one-page report for each competitor ID:
 Everyone else, teammates included, shows up only as counts. Disqualified people
 get no report and are not counted in the charts.
 
-Equal scores share a place and the next one down skips (1st, 2nd, 2nd, 4th). A
-report says how many others are on the same place. Results uses the same rule.
+Equal Individual scores go by the tiebreaker. Anything still equal shares a place
+and the next one down skips (1st, 2nd, 2nd, 4th). A report says how many others are
+on the same place, or that the tiebreaker decided it. Results uses the same rule.
 
 | Download | What it is |
 | --- | --- |
@@ -122,7 +129,7 @@ contest fills it with made-up teams and papers to try things on.
 
 **Before the day**
 
-- [ ] Admin → Answer key: enter all three keys. Results → Problem check shows
+- [ ] Admin → Answer key: enter all three keys and the tiebreaker answer. Results → Problem check shows
       which answers people got wrong most often, which catches key typos.
 - [ ] Admin → Teams: type the in-person team numbers (for example `2, 7, 11, 15-18`),
       or import the registration CSV, which leaves out online teams.

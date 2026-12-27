@@ -1,9 +1,9 @@
 // Admin -> Reports: look at a competitor's score report, and download them all
 // as PDFs named by competitor ID, as one PDF to print, or as a CSV.
 
-import { h, fill, toast, confirmBox, download, plural } from './ui.js?v=2026.12.27.2';
-import { clockElapsed, clockPhase } from './scoring.js?v=2026.12.27.2';
-import { buildReports, reportProblems, reportPage, reportsCsv, reportFile, zip, PAGE } from './report.js?v=2026.12.27.2';
+import { h, fill, toast, confirmBox, download, plural } from './ui.js?v=2026.12.27.3';
+import { clockElapsed, clockPhase } from './scoring.js?v=2026.12.27.3';
+import { buildReports, reportProblems, reportPage, reportsCsv, reportFile, zip, PAGE } from './report.js?v=2026.12.27.3';
 
 const FONTS = {
   regular: { file: 'schibsted-400.ttf', css: "400 1px 'Schibsted Grotesk'", family: 'Schibsted Grotesk', weight: 400 },

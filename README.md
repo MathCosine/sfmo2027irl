@@ -47,6 +47,34 @@ Answers are compared after removing spaces and case. In the key, `|` separates
 answers that are all accepted (for example `3/4|0.75`). Without that, `3/4` and
 `0.75` are different answers.
 
+## Score reports
+
+Admin → Reports makes a one-page report for each competitor ID:
+
+- their individual score and place, and a chart of everyone's individual scores with theirs marked;
+- each problem: right, wrong or blank, and the share of competitors who got it right;
+- their team's total and its three parts, each with its place and a chart of all teams.
+
+Other competitors show up only as counts. Teammates' individual scores are left
+out unless you tick the box for them. Disqualified people get no report and are
+not counted in the charts.
+
+| Download | What it is |
+| --- | --- |
+| PDFs (ZIP) | One PDF per competitor, named by ID (`07A.pdf`) |
+| One PDF to print | The same pages in one file, in ID order |
+| CSV | One row per ID: scores, places and the name of its PDF |
+
+The page says so if the scores are not final (a clock still running, or gaps in
+the answer key). Reports are made in the browser from the current scores and are
+not stored, so download them again after any correction.
+
+**Not built yet: emailing the reports.** The plan is to import competitor emails
+by ID and send each person their own PDF. Sending needs an email service's API
+key. This site and its repository are public, so the key has to stay on the server
+(for example as a Supabase Edge Function secret), and only admins should be able
+to read the emails.
+
 ## Accounts
 
 Each person signs in with their own name and password. Roles:
@@ -114,6 +142,7 @@ contest fills it with made-up teams and papers to try things on.
 **Afterwards**
 
 - [ ] Results → Download CSV for each tab.
+- [ ] Admin → Reports: read the notes at the top, look at a few reports, then download the ZIP.
 
 ## Files
 
@@ -121,16 +150,18 @@ contest fills it with made-up teams and papers to try things on.
 | --- | --- |
 | `assets/config.js` | Supabase URL and public key, contest settings, `APP_VERSION` |
 | `assets/scoring.js` | All scoring rules (shared by the site, the boards and the tests) |
+| `assets/report.js` | Score reports: numbers, page layout and the ZIP |
 | `assets/store.js` | Data layer: live Supabase, or practice mode in the browser |
 | `assets/app.js`, `assets/screens-*.js` | The grading site |
 | `assets/board-*.js`, `assets/board.css` | The projector boards |
 | `supabase/schema.sql` | Tables, row-level security and functions (safe to run again) |
-| `assets/fonts/` | Fraunces, Schibsted Grotesk and JetBrains Mono (SIL Open Font License) |
+| `assets/fonts/` | Fraunces, Schibsted Grotesk and JetBrains Mono (SIL Open Font License); the `.ttf` files are for the PDFs |
+| `assets/vendor/` | supabase-js, and jsPDF (loaded only when a PDF is made) |
 
 ## Tests
 
 ```sh
-npm test                       # scoring rules
+npm test                       # scoring rules and score reports
 DATABASE_URL=postgres://… npm run test:db   # schema on a throwaway Postgres 16
 npm run test:e2e               # browser tests in practice mode (needs Playwright)
 ```

@@ -159,13 +159,14 @@ export async function copyText(text) {
   }
 }
 
-export function download(filename, text, type = 'text/csv') {
-  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+/** data: text, or bytes for a PDF or ZIP. */
+export function download(filename, data, type = 'text/csv') {
+  const url = URL.createObjectURL(new Blob([data], { type: typeof data === 'string' ? `${type};charset=utf-8` : type }));
   const a = h('a', { href: url, download: filename });
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 20000);
 }
 
 // ---------------------------------------------------------------------------

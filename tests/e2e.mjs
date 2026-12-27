@@ -98,7 +98,7 @@ async function loadSample(page) {
 await check('sign in and every page draws', async (page) => {
   await signIn(page);
   await loadSample(page);
-  for (const r of ['', 'individual', 'guts', 'mystery', 'results', 'admin/key', 'admin/teams', 'admin/clocks', 'admin/settings', 'admin/accounts']) {
+  for (const r of ['', 'individual', 'guts', 'mystery', 'results', 'admin/key', 'admin/teams', 'admin/clocks', 'admin/reports', 'admin/settings', 'admin/accounts']) {
     await go(page, r);
     await page.waitForSelector('main h1');
   }
@@ -246,6 +246,77 @@ await check('results tabs and problem check', async (page) => {
   }
 });
 
+/** Clicks something that downloads, saying yes to the "not final" question; returns the file. */
+async function downloadFrom(page, selector) {
+  const wait = page.waitForEvent('download', { timeout: 60000 });
+  await page.click(selector);
+  await confirm(page);
+  const d = await wait;
+  return { name: d.suggestedFilename(), bytes: await readFile(await d.path()) };
+}
+/** The file names listed in a ZIP. */
+function zipNames(bytes) {
+  const names = [];
+  for (let p = 0; bytes.readUInt32LE(p) === 0x04034b50;) {
+    const n = bytes.readUInt16LE(p + 26);
+    names.push(bytes.toString('utf8', p + 30, p + 30 + n));
+    expect(bytes.toString('latin1', p + 30 + n, p + 35 + n) === '%PDF-', `${names.at(-1)} is not a PDF`);
+    p += 30 + n + bytes.readUInt32LE(p + 18);
+  }
+  return names;
+}
+
+await check('score reports: preview, one PDF per ID, one PDF to print, CSV', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await go(page, 'admin/reports');
+  await page.waitForSelector('h2:has-text("30 reports ready")');
+  await page.waitForSelector('.note-warn:has-text("Not final yet")');
+
+  // The preview follows the list and the search box.
+  await page.click('.report-item[data-id="02C"]');
+  const text = () => page.textContent('.report-page');
+  expect((await text()).includes('02C') && !(await text()).includes('02A'), 'the page should be about 02C only');
+  await page.click('text=Show teammates');
+  await page.waitForFunction(() => document.querySelector('.report-page').textContent.includes('02A: '));
+  await page.click('text=Show teammates');
+  await page.fill('input[aria-label="Find a report"]', '07b');
+  await page.waitForFunction(() => document.querySelectorAll('.report-item').length === 1);
+  const one = await downloadFrom(page, '.report-bar .btn');
+  expect(one.name === '07B.pdf' && one.bytes.toString('latin1', 0, 5) === '%PDF-', `got ${one.name}`);
+  expect(!one.bytes.includes('/Subtype /Image'), 'plain names should be text');
+  await page.fill('input[aria-label="Find a report"]', '');
+
+  const all = await downloadFrom(page, 'text=Download PDFs (ZIP)');
+  await toastText(page, /Downloaded 30 reports\./);
+  const names = zipNames(all.bytes);
+  expect(names.length === 30 && names[0] === '01A.pdf' && names[29] === '08B.pdf', `ZIP held ${names.join(' ')}`);
+
+  const print = await downloadFrom(page, 'text=One PDF to print');
+  expect((print.bytes.toString('latin1').match(/\/Type \/Page\b/g) || []).length === 30, 'one page each');
+
+  const csv = (await downloadFrom(page, 'text=Download CSV')).bytes.toString('utf8').trim().split('\n');
+  expect(csv.length === 31 && csv[0].startsWith('id,name,team,') && csv[1].startsWith('01A,'), 'CSV rows');
+
+  // Students with no paper are left out unless asked for.
+  await page.click('text=Include 18 students');
+  await page.waitForSelector('h2:has-text("48 reports ready")');
+});
+
+await check('score reports: a name our font cannot write is drawn, not blank', async (page) => {
+  await signIn(page);
+  await loadSample(page);
+  await go(page, 'admin/teams');
+  await page.fill('input[aria-label="New student ID"]', '01A');
+  await page.fill('input[aria-label="New student name"]', 'Nguy\u1ec5n Minh Anh');
+  await page.click('text=Add student');
+  await toastText(page, /Saved 01A/);
+  await go(page, 'admin/reports');
+  await page.click('.report-item[data-id="01A"]');
+  const one = await downloadFrom(page, '.report-bar .btn');
+  expect(one.bytes.includes('/Subtype /Image'), 'the name should be drawn as a picture');
+});
+
 await check('a grader cannot open admin pages', async (page) => {
   await signIn(page, 'Pat Grader', 'x');
   const admin = await page.$('.rail-nav a[href="#/admin/key"], .rail-nav a:has-text("Admin")');
@@ -253,6 +324,8 @@ await check('a grader cannot open admin pages', async (page) => {
   await go(page, 'admin/key');
   await page.waitForTimeout(200);
   expect(!(await page.$('.key-grid, .admin-key')), 'grader reached the key page');
+  await go(page, 'admin/reports');
+  expect(!(await page.$('.reports')), 'grader reached the reports');
 });
 
 await check('guts board draws from practice data', async (page) => {

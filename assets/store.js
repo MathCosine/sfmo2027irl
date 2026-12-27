@@ -7,7 +7,7 @@
 import {
   loginFor, clockElapsed, gutsShouldFreeze, gutsStandings, indexKey, withDefaults,
   normTeam, markAnswer, mysteryReplay, MYSTERY_KINDS, STAFF_EVENTS, WINDOW_EVENTS, STAFF_DEFAULTS,
-} from './scoring.js?v=2026.12.21.2';
+} from './scoring.js?v=2026.12.27.1';
 
 const SUPABASE_JS = new URL('./vendor/supabase-js-2.45.4/supabase.js', import.meta.url).href;
 

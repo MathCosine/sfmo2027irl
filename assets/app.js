@@ -1,14 +1,15 @@
 // The grading portal: sign-in, the page frame and the router.
 
-import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.21.2';
-import { createStore } from './store.js?v=2026.12.21.2';
-import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.21.2';
-import { h, fill, confirmBox } from './ui.js?v=2026.12.21.2';
-import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.21.2';
-import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.21.2';
-import { mysteryScreen } from './screens-mystery.js?v=2026.12.21.2';
-import { resultsScreen } from './screens-results.js?v=2026.12.21.2';
-import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.21.2';
+import { APP_VERSION, resolvedConfig, writeOverride, readOverride } from './config.js?v=2026.12.27.1';
+import { createStore } from './store.js?v=2026.12.27.1';
+import { rememberName, clockPhase, clockRemaining, clockElapsed, formatClock, keyGaps, plural } from './screens-common.js?v=2026.12.27.1';
+import { h, fill, confirmBox } from './ui.js?v=2026.12.27.1';
+import { slideIndicator, stagger, countTo, rollText } from './motion.js?v=2026.12.27.1';
+import { individualScreen, gutsScreen } from './screens-entry.js?v=2026.12.27.1';
+import { mysteryScreen } from './screens-mystery.js?v=2026.12.27.1';
+import { resultsScreen } from './screens-results.js?v=2026.12.27.1';
+import { reportsScreen } from './screens-reports.js?v=2026.12.27.1';
+import { keyScreen, teamsScreen, clocksScreen, settingsScreen, accountsScreen } from './screens-admin.js?v=2026.12.27.1';
 
 const cfg = resolvedConfig(location.search);
 const root = document.getElementById('app');
@@ -27,10 +28,11 @@ const ROUTES = {
   'admin/key': { n: '05', title: 'Answer key', make: keyScreen, admin: true, head: 'Answer key' },
   'admin/teams': { n: '05', title: 'Teams', make: teamsScreen, admin: true, head: 'Teams' },
   'admin/clocks': { n: '05', title: 'Clocks', make: clocksScreen, admin: true, head: 'Clocks' },
+  'admin/reports': { n: '05', title: 'Reports', make: reportsScreen, admin: true, head: 'Score reports', lede: 'One page for each competitor ID, with their scores and where they landed in the field.' },
   'admin/settings': { n: '05', title: 'Settings', make: settingsScreen, admin: true, head: 'Settings' },
   'admin/accounts': { n: '05', title: 'Accounts', make: accountsScreen, admin: true, head: 'Accounts' },
 };
-const ADMIN_PAGES = ['admin/key', 'admin/teams', 'admin/clocks', 'admin/settings', 'admin/accounts'];
+const ADMIN_PAGES = ['admin/key', 'admin/teams', 'admin/clocks', 'admin/reports', 'admin/settings', 'admin/accounts'];
 
 const demoSuffix = () => (cfg.DEMO ? '?demo=1' : '');
 

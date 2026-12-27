@@ -590,13 +590,34 @@ details[open] > summary ~ * { animation: rise 0.35s var(--ease) both; }
 @keyframes toastOut { to { opacity: 0; transform: translateY(10px) scale(0.97); } }
 @keyframes toastBar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
+/* ---- score reports ---------------------------------------------------- */
+
+.report-options { display: flex; flex-wrap: wrap; gap: 0.6rem 1.6rem; margin-bottom: 1rem; }
+.reports .card > .small { margin: 0.7rem 0 0; }
+.reports .card > .small:empty { display: none; }
+.report-browse { display: grid; grid-template-columns: 19rem minmax(0, 1fr); gap: 1.4rem; align-items: start; }
+.report-list { margin-top: 0.7rem; max-height: 46rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.1rem; }
+.report-item {
+  display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) auto; align-items: baseline; gap: 0.4rem; padding: 0.42rem 0.65rem;
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 0.2s, color 0.2s;
+}
+.report-item:hover { background: var(--paper-2); }
+.report-item.on { background: var(--ink); color: var(--paper); }
+.report-item:focus-visible { box-shadow: inset 0 0 0 2px var(--blue); }
+.report-id { font-family: var(--f-mono); font-weight: 700; font-size: 0.88rem; }
+.report-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-score { font-variant-numeric: tabular-nums; }
+.report-bar { justify-content: flex-end; min-height: 2.6rem; margin-bottom: 0.7rem; }
+.report-page { display: block; width: 100%; max-width: 46rem; margin: 0 auto; background: #fff; border: 1px solid var(--line); box-shadow: 0 18px 40px -30px rgba(21, 20, 15, 0.6); }
+
 /* ---- narrow screens --------------------------------------------------- */
 
 @media (max-width: 1100px) {
   .entry { grid-template-columns: 1fr; }
   .entry-side { position: static; }
   .answer-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .two-col, .choice, .radio-cards { grid-template-columns: 1fr; }
+  .two-col, .choice, .radio-cards, .report-browse { grid-template-columns: 1fr; }
+  .report-list { max-height: 15rem; }
 }
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; background: none; }

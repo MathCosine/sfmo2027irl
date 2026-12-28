@@ -1,10 +1,10 @@
 // What several screens share: scoring re-exported, sheet locks, drafts that
 // survive a reload, and a few small views.
 
-export * from './scoring.js?v=2026.12.27.3';
-export { plural } from './ui.js?v=2026.12.27.3';
-import { h } from './ui.js?v=2026.12.27.3';
-import { clockPhase, clockRemaining, formatClock, markAnswer } from './scoring.js?v=2026.12.27.3';
+export * from './scoring.js?v=2026.12.28.1';
+export { plural } from './ui.js?v=2026.12.28.1';
+import { h } from './ui.js?v=2026.12.28.1';
+import { clockPhase, clockRemaining, formatClock, markAnswer } from './scoring.js?v=2026.12.28.1';
 
 /**
  * Holds one sheet lock at a time and keeps it fresh while the sheet is open.
@@ -69,7 +69,7 @@ export function lockKeeper(store, scope, { renewMs = 60000, onLost } = {}) {
 
 /** What was typed but not saved, kept in this browser in case the page closes. */
 export function draftKeeper(name, maxAgeMs = 12 * 3600 * 1000) {
-  const k = `sfmo-draft-${name}`;
+  const k = `sfmo-grading-draft-${name}`;
   return {
     save(value) {
       try {

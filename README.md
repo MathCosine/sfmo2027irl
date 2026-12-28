@@ -95,9 +95,43 @@ Each person signs in with their own name and password. Roles:
 To add parent volunteers, use Admin → Accounts → Add several. Paste one name
 per line. Each person gets a password that is shown once, with a page to print.
 
-In the Supabase dashboard, keep **Authentication → Sign In / Providers →
-Allow new users to sign up** turned off. Accounts are made only from the
-Accounts page.
+Accounts are made only from the Accounts page. Signing up any other way gives
+no access here, because every rule asks for a row in `staff`. This site never
+needs **Authentication → Sign In / Providers → Allow new users to sign up**, so
+turn it off unless the online site uses it. Keep **Confirm email** on either way.
+
+## Shared database
+
+The online division has its own site in the same Supabase project. The two are
+kept apart, and neither one uses anything of the other's:
+
+| | Grading (this repository) | Online site |
+| --- | --- | --- |
+| Schema | `public` | `online` |
+| People | `public.staff` | its own list, inside `online` |
+| Sign-ins | end in `@sfmo.local` | any other ending |
+| Names in the browser and for realtime | start with `sfmo-grading-` | any other start |
+
+- `schema.sql` creates and changes things only in `public`, and stops if it would
+  land anywhere else. The account functions change a sign-in only if it belongs
+  to someone in `staff` and ends in `@sfmo.local`.
+- A sign-in that is not in `staff` reads nothing here and changes nothing here.
+  The two projector boards are public, as before.
+- Nothing in `public` may refer to `online`, or the other way round: no foreign
+  keys, views, triggers or functions across the two.
+
+These parts of the project are still shared, so a change to one affects both sites:
+
+- **Realtime:** the free plan allows 200 connections, 100 messages a second and
+  100 channel joins a second for the whole project. Each open grading laptop uses
+  one connection; the boards use none. If realtime runs out, the grading site
+  reads the changes every 15 seconds instead, and saving works as usual.
+- **The database itself:** 500 MB, and the same processor, memory and connections.
+- **The `auth` schema:** a trigger on `auth.users` would also run when a grading
+  account is made. Neither side should add one.
+- **Project settings:** the API keys, the sign-up and password rules, and the
+  exposed schemas (`public` has to stay on that list).
+- **Pausing, restoring or deleting the project,** which does it to both.
 
 ## Publishing on GitHub Pages
 
@@ -172,9 +206,14 @@ contest fills it with made-up teams and papers to try things on.
 ```sh
 npm test                       # scoring rules and score reports
 DATABASE_URL=postgres://… npm run test:db   # schema on a throwaway Postgres 16
-npm run test:e2e               # browser tests in practice mode (needs Playwright)
+npm run test:e2e               # browser tests (needs Playwright)
 ```
 
-The database test also measures size. A full contest (60 teams, 240 sheets,
+The database test makes and drops its own database, and refuses to run on a
+Supabase server. It includes a stand-in for the online site and checks that
+nothing here reads or changes it. The browser tests use practice mode, and a
+stand-in for Supabase for the live code.
+
+It also measures size. A full contest (60 teams, 240 sheets,
 360 guts sets, 3000 Mystery Dive actions) uses about 1 MB, well inside the free
 tier's 500 MB.

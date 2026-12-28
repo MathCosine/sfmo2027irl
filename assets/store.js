@@ -7,7 +7,7 @@
 import {
   loginFor, clockElapsed, gutsShouldFreeze, gutsStandings, indexKey, withDefaults,
   normTeam, markAnswer, mysteryReplay, MYSTERY_KINDS, STAFF_EVENTS, WINDOW_EVENTS, STAFF_DEFAULTS,
-} from './scoring.js?v=2026.12.27.3';
+} from './scoring.js?v=2026.12.28.1';
 
 const SUPABASE_JS = new URL('./vendor/supabase-js-2.45.4/supabase.js', import.meta.url).href;
 
@@ -132,8 +132,8 @@ function decorate(store) {
 
 const tabId = (() => {
   try {
-    let id = sessionStorage.getItem('sfmo-tab');
-    if (!id) sessionStorage.setItem('sfmo-tab', (id = Math.random().toString(36).slice(2, 10)));
+    let id = sessionStorage.getItem('sfmo-grading-tab');
+    if (!id) sessionStorage.setItem('sfmo-grading-tab', (id = Math.random().toString(36).slice(2, 10)));
     return id;
   } catch {
     return Math.random().toString(36).slice(2, 10);
@@ -147,12 +147,16 @@ const tabId = (() => {
 async function liveStore(cfg) {
   const lib = await loadSupabase();
   const client = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
+    db: { schema: 'public' },
     auth: { persistSession: true, autoRefreshToken: true, storageKey: 'sfmo-grading-auth' },
     realtime: { params: { eventsPerSecond: 20 } },
   });
   const store = decorate({ mode: 'live', client, me: null });
   let channel = null;
   let everSubscribed = false;
+  let realtime = null; // null until the first answer, then true or false
+  let rejoin = null;
+  let joins = 0;
   let timers = [];
 
   const ME_CACHE = 'sfmo-grading-me';
@@ -219,8 +223,9 @@ async function liveStore(cfg) {
   store.signOut = async () => {
     timers.forEach(clearInterval);
     timers = [];
-    if (channel) client.removeChannel(channel);
-    channel = null;
+    clearTimeout(rejoin);
+    rejoin = null;
+    dropChannel();
     localStorage.removeItem(ME_CACHE);
     try {
       await client.auth.signOut({ scope: 'local' });
@@ -278,9 +283,36 @@ async function liveStore(cfg) {
     }
   };
 
+  // Realtime dropped. That can be the wifi, or only realtime (its connections
+  // are limited, and shared with the online site), so ask the database: if it
+  // answers, saving works and the changes are read every POLL_MS instead.
+  function realtimeDown() {
+    if (realtime === false) return;
+    realtime = false;
+    const slow = setTimeout(() => store.setStatus('offline'), 6000);
+    store.load().catch(() => store.setStatus('offline')).finally(() => clearTimeout(slow));
+  }
+
+  // One retry at a time. supabase-js reconnects a dropped socket itself but
+  // never rejoins a channel the server refused or closed.
+  function rejoinIn(ms) {
+    if (rejoin) return;
+    rejoin = setTimeout(() => {
+      rejoin = null;
+      if (store.me && realtime === false) subscribe();
+    }, ms);
+  }
+
+  function dropChannel() {
+    const old = channel;
+    channel = null; // first, so its "closed" is not taken for the server's
+    if (old) client.removeChannel(old);
+  }
+
   function subscribe() {
-    if (channel) client.removeChannel(channel);
-    channel = client.channel(`sfmo-${tabId}`);
+    dropChannel();
+    const mine = client.channel(`sfmo-grading-${tabId}-${++joins}`);
+    channel = mine;
     for (const t of ['settings', 'clocks', 'answer_key', 'teams', 'students', 'sheets', 'guts_sets', 'mystery_events', 'staff']) {
       channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => {
         if (p.eventType === 'DELETE') store.patch(t, p.old, true);
@@ -288,17 +320,21 @@ async function liveStore(cfg) {
       });
     }
     channel.subscribe((status) => {
+      if (channel !== mine || !store.me) return;
       if (status === 'SUBSCRIBED') {
-        store.setStatus('online');
         // A reconnect may have missed changes: read everything once.
-        if (everSubscribed) store.load().catch(() => {});
+        const missed = everSubscribed || realtime === false;
+        realtime = true;
         everSubscribed = true;
+        store.setStatus('online');
+        if (missed) store.load().catch(() => {});
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        store.setStatus('offline');
-      } else if (status === 'CLOSED' && store.me) {
-        // supabase-js does not rejoin a channel the server closed.
-        store.setStatus('offline');
-        setTimeout(() => store.me && subscribe(), 3000);
+        realtimeDown();
+        // Spread out, so a room of laptops does not come back all at once.
+        rejoinIn(cfg.POLL_MS * (1 + Math.random()));
+      } else if (status === 'CLOSED') {
+        realtimeDown();
+        rejoinIn(3000);
       }
     });
   }
@@ -312,6 +348,9 @@ async function liveStore(cfg) {
     timers.push(setInterval(() => {
       if (document.visibilityState === 'visible') store.load().catch(() => {});
     }, cfg.RESYNC_MS));
+    timers.push(setInterval(() => {
+      if (realtime === false && document.visibilityState === 'visible') store.load().catch(() => store.setStatus('offline'));
+    }, cfg.POLL_MS));
     window.addEventListener('online', () => store.load().catch(() => {}));
     window.addEventListener('offline', () => store.setStatus('offline'));
   };
@@ -973,7 +1012,8 @@ export async function createBoardSource(cfg) {
   }
   const lib = await loadSupabase();
   const client = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false, storageKey: 'sfmo-board' },
+    db: { schema: 'public' },
+    auth: { persistSession: false, autoRefreshToken: false, storageKey: 'sfmo-grading-board' },
   });
   const rpc = async (fn) => {
     const { data, error } = await client.rpc(fn);

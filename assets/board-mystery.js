@@ -4,13 +4,13 @@
 // Scores come from mysteryReplay, the same function the desk and the results
 // use, so the board never disagrees with them.
 
-import { startPolling, chrome, teamHue } from './board-common.js?v=2026.12.27.3';
+import { startPolling, chrome, teamHue } from './board-common.js?v=2026.12.28.1';
 import {
   mysteryReplay, activeWindows, clockElapsed, clockPhase, clockRemaining, formatClock, rankRows, round2,
   STAFF_DEFAULTS, withDefaults,
-} from './scoring.js?v=2026.12.27.3';
-import { h, fill } from './ui.js?v=2026.12.27.3';
-import { rollText, flip, reduced } from './motion.js?v=2026.12.27.3';
+} from './scoring.js?v=2026.12.28.1';
+import { h, fill } from './ui.js?v=2026.12.28.1';
+import { rollText, flip, reduced } from './motion.js?v=2026.12.28.1';
 
 const PAGE_MS = 14000;
 const REPLAY_MS = 200;

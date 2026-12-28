@@ -46,6 +46,12 @@ function url(db) {
 
 const admin = new pg.Client({ connectionString: BASE });
 await admin.connect();
+// Never the real thing: this creates and drops databases.
+if ((await admin.query(`select 1 from pg_roles where rolname = 'supabase_admin'`)).rowCount) {
+  console.error('Stopped: DATABASE_URL points at a Supabase server. Use a throwaway Postgres.');
+  await admin.end();
+  process.exit(1);
+}
 await admin.query(`drop database if exists ${DB} with (force)`);
 await admin.query(`create database ${DB}`);
 for (const r of ['anon', 'authenticated']) {
@@ -94,7 +100,7 @@ await check('re-applies cleanly (safe to re-run)', async () => {
 });
 // The first admin is created by hand (as on Supabase); the rest through the portal.
 for (const p of [ADMIN, STAFF, STAFF2]) {
-  await pool.query(`insert into auth.users (id, email) values ($1, $2)`, [p.sub, `${p.sub}@sfmo.local`]);
+  await pool.query(`insert into auth.users (id, email) values ($1, $2)`, [p.sub, `${p.name.toLowerCase().replace(' ', '.')}@sfmo.local`]);
 }
 await pool.query(`insert into staff (id, login, name, role) values ($1, 'thomas.ni', 'Thomas Ni', 'admin'), ($2, 'seojin.lee', 'Seojin Lee', 'grader'), ($3, 'rylan.zhang', 'Rylan Zhang', 'grader')`, [ADMIN.sub, STAFF.sub, STAFF2.sub]);
 
@@ -437,6 +443,162 @@ await check('a full contest takes about 1 MB', async () => {
   console.log(`       60 teams, 240 sheets, 360 guts sets, 3000 Mystery actions: ${kb} KB in all`);
   console.log('       ' + rows.map((r) => `${r.relname} ${Math.round(Number(r.b) / 1024)} KB`).join(', '));
   assert.ok(kb < 2048, 'a whole contest is a rounding error against the 500 MB free tier');
+});
+
+// The online division's site lives in the same Supabase project, in a schema
+// called online. This is a stand-in for it, with the same names as ours on
+// purpose, so that a statement that reaches too wide shows up as a change.
+console.log('a shared database');
+const ONLINE = { role: 'authenticated', sub: '00000000-0000-4000-8000-0000000000e1' };
+const ONLINE_ADMIN = { role: 'authenticated', sub: '00000000-0000-4000-8000-0000000000e2' };
+const TABLES = ['settings', 'clocks', 'answer_key', 'teams', 'students', 'sheets', 'guts_sets', 'mystery_events', 'claims', 'staff', 'presence'];
+const PUBLIC_FUNCTIONS = ['guts_board()', 'mystery_board()'];
+const online = async () => {
+  const one = async (sql) => (await pool.query(sql)).rows;
+  const out = {};
+  for (const t of [...TABLES, 'graders']) out[t] = await one(`select * from online.${t} order by 1`);
+  out.objects = await one(`select c.relname, c.relkind, c.relacl::text acl, c.relrowsecurity rls from pg_class c where c.relnamespace = 'online'::regnamespace order by 1`);
+  out.functions = await one(`select oid::regprocedure::text f, md5(prosrc) src, proacl::text acl, proconfig from pg_proc where pronamespace = 'online'::regnamespace order by 1`);
+  out.policies = await one(`select * from pg_policies where schemaname = 'online' order by tablename, policyname`);
+  out.triggers = await one(`select t.tgname, c.relname from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'online'::regnamespace order by 1, 2`);
+  out.schema = await one(`select nspacl::text acl from pg_namespace where nspname = 'online'`);
+  out.realtime = await one(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'online' order by 1`);
+  out.logins = await one(`select * from auth.users where email not like '%@sfmo.local' order by email`);
+  out.identities = await one(`select * from auth.identities where user_id in (select id from auth.users where email not like '%@sfmo.local') order by id`);
+  out.sessions = await one(`select * from auth.sessions where user_id in (select id from auth.users where email not like '%@sfmo.local') order by id`);
+  return JSON.stringify(out);
+};
+const grading = async () => {
+  const out = {};
+  for (const t of TABLES) out[t] = (await pool.query(`select * from public.${t} order by 1, 2`)).rows;
+  out.logins = (await pool.query(`select * from auth.users where email like '%@sfmo.local' order by email`)).rows;
+  return JSON.stringify(out);
+};
+await pool.query(`
+  create schema online;
+  grant usage on schema online to anon, authenticated;
+  ${[...TABLES, 'graders'].map((t) => `create table online.${t} (id uuid primary key default gen_random_uuid(), note text); insert into online.${t} (note) values ('${t} 1'), ('${t} 2'); grant select, insert, update, delete on online.${t} to authenticated; alter table online.${t} enable row level security; create policy staff_read on online.${t} for select to authenticated using (true); create policy staff_write on online.${t} for all to authenticated using (true) with check (true);`).join('\n')}
+  create function online.jwt_email() returns text language sql as 'select null::text';
+  create function online.is_admin() returns boolean language sql as 'select true';
+  create function online.claim_sheet(text, text, text, text, int) returns text language sql as 'select null::text';
+  create function online.clear_results() returns void language sql as 'delete from online.sheets where false';
+  alter publication supabase_realtime add table online.sheets;
+`);
+for (const [who, email] of [[ONLINE, 'team12@online.test'], [ONLINE_ADMIN, 'thomas.ni@online.test']]) {
+  await pool.query(`insert into auth.users (id, email, encrypted_password) values ($1, $2, 'untouched')`, [who.sub, email]);
+  await pool.query(`insert into auth.identities (id, user_id, provider_id, identity_data, provider) values (gen_random_uuid(), $1, $2, '{}', 'email')`, [who.sub, who.sub]);
+  await pool.query(`insert into auth.sessions (user_id) values ($1)`, [who.sub]);
+}
+const onlineBefore = await online();
+
+await check('running schema.sql again leaves the online schema alone', async () => {
+  await pool.query(schema);
+  assert.equal(await online(), onlineBefore);
+});
+await check('schema.sql leaves it alone even with online on the search path', async () => {
+  const c = await pool.connect();
+  try {
+    await c.query('set search_path = public, online');
+    await c.query(schema);
+  } finally {
+    await c.query('reset search_path');
+    c.release();
+  }
+  assert.equal(await online(), onlineBefore);
+});
+await check('schema.sql stops if it would land in another schema', async () => {
+  const c = await pool.connect();
+  try {
+    await c.query('set search_path = online, public');
+    await refused(c.query(schema), /belongs in the public schema/);
+  } finally {
+    await c.query('reset search_path');
+    c.release();
+  }
+  assert.equal(await online(), onlineBefore);
+});
+await check('an online sign-in reads nothing here, not even a row count', async () => {
+  for (const who of [ONLINE, ONLINE_ADMIN]) {
+    for (const t of TABLES) {
+      const r = await as(who, `select * from public.${t}`).catch((e) => ({ rowCount: 0, e }));
+      assert.equal(r.rowCount, 0, t);
+    }
+  }
+  assert.ok((await asRows(STAFF, 'select 1 from sheets')).length > 0, 'there was something to see');
+});
+await check('an online sign-in changes nothing here, by table or by function', async () => {
+  const before = await grading();
+  const attempts = [];
+  for (const t of TABLES) {
+    const col = (await pool.query(`select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 order by ordinal_position limit 1`, [t])).rows[0].c;
+    attempts.push(`delete from public.${t}`, `update public.${t} set ${col} = ${col}`, `insert into public.${t} select * from public.${t}`, `insert into public.${t} default values`);
+  }
+  attempts.push(
+    `insert into public.sheets (id, team, answers) values ('99A', '99', '{1}')`,
+    `insert into public.presence (id) values ('${ONLINE.sub}')`,
+    `insert into public.staff (id, login, name, role) values ('${ONLINE.sub}', 'me', 'Me', 'admin')`,
+  );
+  // Every function a signed-in person may call. A new one has to be added here.
+  const calls = {
+    'answer_right(text,text)': `answer_right('1', '1')`,
+    'claim_sheet(text,text,text,integer)': `claim_sheet('ind', '01A', 'x', 60)`,
+    'clear_results()': 'clear_results()',
+    'clock_action(text,text,numeric)': `clock_action('guts', 'start', null)`,
+    'clock_elapsed(clocks,timestamp with time zone)': `clock_elapsed(null::clocks, now())`,
+    'is_admin()': 'is_admin()',
+    'is_staff()': 'is_staff()',
+    'jwt_uid()': 'jwt_uid()',
+    'my_name()': 'my_name()',
+    'mystery_act(text,text,text,integer,text,numeric,numeric)': `mystery_act('rescue', '01', null, 1, '101', null, null)`,
+    'mystery_undo(bigint,boolean)': 'mystery_undo((select 1), true)',
+    'norm_answer(text)': `norm_answer('1')`,
+    'release_sheet(text,text,text)': `release_sheet('ind', '01A', 'x')`,
+    'staff_create(text,text,text,text)': `staff_create('Me', 'me', 'admin', 'long-password-1')`,
+    'staff_delete(uuid)': `staff_delete('${STAFF.sub}')`,
+    'staff_set_password(uuid,text)': `staff_set_password('${STAFF.sub}', 'long-password-1')`,
+    'staff_update(uuid,text,text,text,boolean)': `staff_update('${STAFF.sub}', 'X', 'x', 'admin', false)`,
+  };
+  const open = (await pool.query(`select oid::regprocedure::text f from pg_proc where pronamespace = 'public'::regnamespace and prorettype <> 'trigger'::regtype and not exists (select 1 from pg_depend d where d.objid = pg_proc.oid and d.deptype = 'e') and has_function_privilege('authenticated', oid, 'execute') order by 1`)).rows.map((r) => r.f);
+  assert.deepEqual(open.filter((f) => !calls[f] && !PUBLIC_FUNCTIONS.includes(f)), [], 'functions this test does not cover');
+  for (const f of Object.keys(calls)) assert.ok(open.includes(f), `${f} is gone; take it out of this test`);
+  for (const who of [ONLINE, ONLINE_ADMIN]) {
+    for (const sql of attempts) await as(who, sql).catch(() => {});
+    for (const f of Object.values(calls)) await as(who, `select ${f}`).catch(() => {});
+    const r = (await asRows(who, 'select is_admin() a, is_staff() s, my_name() n'))[0];
+    assert.deepEqual(r, { a: false, s: false, n: null });
+  }
+  assert.equal(await grading(), before);
+});
+await check('a grading admin cannot reach an online sign-in through Accounts', async () => {
+  await refused(as(ADMIN, `select staff_set_password($1, 'long-password-1')`, [ONLINE.sub]), /No such account/);
+  await refused(as(ADMIN, `select staff_update($1, 'X', 'x', 'grader', true)`, [ONLINE.sub]), /No such account/);
+  await refused(as(ADMIN, `select staff_delete($1)`, [ONLINE.sub]), /No such account/);
+  // Even with a staff row put there by hand, the sign-in is not ours to change.
+  await pool.query(`insert into public.staff (id, login, name, role) values ($1, 'team12', 'Team 12', 'grader')`, [ONLINE.sub]);
+  await refused(as(ADMIN, `select staff_set_password($1, 'long-password-1')`, [ONLINE.sub]), /not a grading sign-in/);
+  await refused(as(ADMIN, `select staff_update($1, 'X', 'x', 'grader', false)`, [ONLINE.sub]), /not a grading sign-in/);
+  await as(ADMIN, `select staff_delete($1)`, [ONLINE.sub]);
+  assert.equal((await pool.query(`select 1 from public.staff where id = $1`, [ONLINE.sub])).rowCount, 0, 'the staff row goes');
+  assert.equal(await online(), onlineBefore, 'the sign-in stays');
+});
+await check('the same name can have an account on each side', async () => {
+  const id = (await asRows(ADMIN, `select staff_create('Team 12', 'team12', 'grader', 'long-password-1') id`))[0].id;
+  await as(ADMIN, `select staff_set_password($1, 'long-password-2')`, [id]);
+  await as(ADMIN, `select staff_update($1, 'Team Twelve', 'team.twelve', 'grader', false)`, [id]);
+  await as(ADMIN, `select staff_delete($1)`, [id]);
+  assert.equal((await pool.query(`select 1 from auth.users where id = $1`, [id])).rowCount, 0);
+  assert.equal(await online(), onlineBefore);
+});
+await check('clearing results and emptying the roster leave the online side alone', async () => {
+  await as(ADMIN, 'select clear_results()');
+  await as(ADMIN, `delete from students where id <> ''`);
+  await as(ADMIN, `delete from teams where team <> ''`);
+  assert.equal((await pool.query('select 1 from public.sheets')).rowCount, 0);
+  assert.equal(await online(), onlineBefore);
+});
+await check('no grading function mentions the online schema', async () => {
+  const { rows } = await pool.query(`select oid::regprocedure::text f from pg_proc where pronamespace = 'public'::regnamespace and (prosrc ~* '\\monline\\M\\.' or proconfig::text ~* 'online')`);
+  assert.deepEqual(rows, []);
 });
 
 await pool.end();

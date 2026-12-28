@@ -455,6 +455,36 @@ test('rememberName keeps a short, de-duplicated list, newest first', () => {
 });
 
 // ---------------------------------------------------------------------------
+// The Supabase project and the github.io address are shared with the online site
+// ---------------------------------------------------------------------------
+
+test('the site touches only its own tables, functions and browser storage', () => {
+  const dir = new URL('../assets/', import.meta.url);
+  const schema = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+  const tables = new Set([...schema.matchAll(/create table if not exists (\w+)/g)].map((m) => m[1]));
+  const functions = new Set([...schema.matchAll(/create or replace function (\w+)/g)].map((m) => m[1]));
+  assert.equal(tables.size, 11);
+  let clients = 0;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+    const src = readFileSync(new URL(f, dir), 'utf8');
+    for (const m of src.matchAll(/client\.from\('(\w+)'/g)) assert.ok(tables.has(m[1]), `${f}: table ${m[1]}`);
+    for (const m of src.matchAll(/client\.rpc\('(\w+)'/g)) assert.ok(functions.has(m[1]), `${f}: function ${m[1]}`);
+    assert.doesNotMatch(src, /client\.schema\(/, f);
+    for (const m of src.matchAll(/schema: '(\w+)'/g)) assert.equal(m[1], 'public', f);
+    clients += [...src.matchAll(/createClient\(/g)].length;
+    // Names in localStorage and sessionStorage, and channels: sfmo-grading-…
+    for (const line of src.split('\n').filter((l) => /Storage|storageKey|channel\(|BroadcastChannel|const (\w+_(KEY|ME|CACHE)|k) =/.test(l))) {
+      for (const m of line.matchAll(/['`](sfmo[\w-]*)/g)) assert.match(m[1], /^sfmo-grading-/, `${f}: ${m[1]}`);
+    }
+    assert.doesNotMatch(src, /(local|session)Storage\.clear\(/, f);
+  }
+  assert.equal(clients, 2);
+  // Advisory locks have one namespace for the whole database.
+  for (const m of schema.matchAll(/hashtext\('([^']*)/g)) assert.match(m[1], /^sfmo-grading:/, `lock ${m[1]}`);
+  assert.equal([...readFileSync(new URL('store.js', dir), 'utf8').matchAll(/db: \{ schema: 'public' \}/g)].length, 2);
+});
+
+// ---------------------------------------------------------------------------
 // Deploy consistency: every ?v= and data-app-version matches APP_VERSION
 // ---------------------------------------------------------------------------
 

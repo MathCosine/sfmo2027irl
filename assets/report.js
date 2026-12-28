@@ -8,7 +8,7 @@
 
 import {
   withDefaults, individualStandings, gutsStandings, mysteryStandings, combinedStandings, tieNotes, teamRule, parseEstimate, keyGaps, ordinal, formatClock, toCsv, teamSort,
-} from './scoring.js?v=2026.12.27.3';
+} from './scoring.js?v=2026.12.28.1';
 
 const round1 = (x) => Math.round(x * 10) / 10;
 const num = (x) => String(Math.round(Number(x) * 100) / 100);

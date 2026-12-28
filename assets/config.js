@@ -1,13 +1,17 @@
 // SFMO 2027 grading portal: configuration.
 //
-// SUPABASE_URL and SUPABASE_ANON_KEY are public by design: every staff table
-// is behind row level security that needs the shared staff sign-in. Leave
-// them blank and the portal runs in DEMO MODE, stored in this browser only.
+// SUPABASE_URL and SUPABASE_ANON_KEY are public by design: every table is
+// behind row level security that needs a grading account. Leave them blank and
+// the portal runs in DEMO MODE, stored in this browser only.
+//
+// The online division's site shares this Supabase project (see "Shared
+// database" in README.md). This site uses only the public schema, sign-ins
+// under LOGIN_DOMAIN, and browser storage named sfmo-grading-*.
 // Add ?demo=1 to a configured URL for the same sandbox (training volunteers).
 
 // Bump on every deploy, together with data-app-version in the three HTML
 // files and every ?v= import. A unit test checks they all agree.
-export const APP_VERSION = '2026.12.27.3';
+export const APP_VERSION = '2026.12.28.1';
 
 export const CONFIG = {
   SUPABASE_URL: 'https://auyqatsqxhfdxlsmmiev.supabase.co',
@@ -35,6 +39,9 @@ export const CONFIG = {
   // Every screen re-reads everything this often, as a safety net under
   // realtime.
   RESYNC_MS: 60000,
+  // How often instead while realtime is down but the database answers.
+  // Realtime connections are limited, and shared with the online site.
+  POLL_MS: 15000,
   // The projector boards poll; they hold no realtime connection.
   BOARD_POLL_MS: 3000,
 };

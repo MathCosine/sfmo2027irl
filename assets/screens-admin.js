@@ -1,12 +1,12 @@
 // Admin pages: answer key, teams and students, clocks and boards, settings,
 // and accounts.
 
-import { h, fill, toast, confirmBox, showBox, copyText, makePassword, fmtNum, plural, ago } from './ui.js?v=2026.12.27.3';
+import { h, fill, toast, confirmBox, showBox, copyText, makePassword, fmtNum, plural, ago } from './ui.js?v=2026.12.28.1';
 import {
   keyIsSet, normTeam, parseStudentId, parseRoster, parseTeamList, compactTeamList, teamSort, gutsProblemNumber, clockElapsed, clockSummary,
   formatClock, gutsShouldFreeze, loginFor, parseEstimate, MEMBER_LETTERS,
-} from './screens-common.js?v=2026.12.27.3';
-import { shake, flashDone, rollText } from './motion.js?v=2026.12.27.3';
+} from './screens-common.js?v=2026.12.28.1';
+import { shake, flashDone, rollText } from './motion.js?v=2026.12.28.1';
 
 const ROLE_LABEL = { admin: 'Admin', grader: 'Grader', volunteer: 'Parent volunteer' };
 

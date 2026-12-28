@@ -1,4 +1,5 @@
-// Browser tests of the portal and both boards, in practice mode (no server).
+// Browser tests of the portal and both boards, in practice mode (no server),
+// and of the live code against a stand-in for Supabase.
 //   node tests/e2e.mjs
 // Needs Playwright with Chromium (npm i -D playwright && npx playwright install chromium).
 
@@ -38,12 +39,12 @@ const browser = await chromium.launch();
 let passed = 0;
 let failed = 0;
 
-async function check(name, fn) {
+async function check(name, fn, { allow = null } = {}) {
   const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`));
-  page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text()}`));
+  page.on('console', (m) => m.type() === 'error' && !allow?.test(m.text()) && errors.push(`console: ${m.text()}`));
   try {
     await fn(page, context);
     if (errors.length) throw new Error(errors.join('\n'));
@@ -413,6 +414,135 @@ await check('mystery board draws one sub per team', async (page) => {
   expect(subs >= 1, 'no subs drawn');
   await page.waitForTimeout(800);
   await page.screenshot({ path: join(OUT, 'board-mystery.png') });
+});
+
+// ---------------------------------------------------------------------------
+// The live code, against a stand-in for Supabase. The real project is shared
+// with the online site, so realtime running out must not stop the grading.
+// ---------------------------------------------------------------------------
+
+const ME = '00000000-0000-4000-8000-00000000000b';
+const ORIGIN = 'https://auyqatsqxhfdxlsmmiev.supabase.co';
+
+async function fakeSupabase(page, { staff = true, realtime = 'ok' } = {}) {
+  const f = { realtime, down: false, joins: 0, sockets: [], profiles: new Set(), paths: new Set(), tables: {
+    staff: staff ? [{ id: ME, login: 'seojin.lee', name: 'Seojin Lee', role: 'admin', active: true }] : [],
+    settings: [{ id: 1 }],
+    clocks: ['individual', 'guts', 'mystery'].map((round) => ({ round, running: false, started_at: null, elapsed_before: 0, duration_s: 3600 })),
+    teams: [{ team: '02', name: 'Two', dq: false }], students: [], sheets: [], guts_sets: [], mystery_events: [], answer_key: [], presence: [], claims: [],
+  } };
+  // Practice speeds: poll every second instead of every fifteen.
+  await page.route('**/assets/config.js*', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace('POLL_MS: 15000', 'POLL_MS: 1000') });
+  });
+  const user = { id: ME, aud: 'authenticated', role: 'authenticated', email: 'seojin.lee@sfmo.local', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    if (f.down) return route.fulfill({ status: 503, headers, json: { message: 'upstream connect error' } });
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    f.paths.add(pathname);
+    if (pathname === '/auth/v1/token') return route.fulfill({ headers, json: { access_token: 'x.e30.x', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user } });
+    if (pathname === '/auth/v1/user') return route.fulfill({ headers, json: user });
+    if (pathname.startsWith('/auth/')) return route.fulfill({ status: 204, headers });
+    f.profiles.add(req.headers()['accept-profile'] || req.headers()['content-profile']);
+    if (pathname.startsWith('/rest/v1/rpc/')) return route.fulfill({ headers, json: { now: new Date().toISOString(), teams: [], clock: f.tables.clocks[1], settings: {} } });
+    const rows = f.tables[pathname.slice('/rest/v1/'.length)];
+    return rows ? route.fulfill({ headers, json: rows }) : route.fulfill({ status: 404, headers, json: { message: `no table ${pathname}` } });
+  });
+  await page.routeWebSocket(/supabase\.co\/realtime/, (ws) => {
+    f.sockets.push(ws);
+    ws.onMessage((raw) => {
+      const m = JSON.parse(raw);
+      const reply = (status, response = {}) => ws.send(JSON.stringify({ topic: m.topic, event: 'phx_reply', ref: m.ref, payload: { status, response } }));
+      if (m.event !== 'phx_join') return reply('ok');
+      f.joins++;
+      f.topic = m.topic;
+      if (f.realtime !== 'ok') return reply('error', { reason: 'too_many_connections' });
+      return reply('ok', { postgres_changes: m.payload.config.postgres_changes.map((c, i) => ({ id: i + 1, ...c })) });
+    });
+  });
+  return f;
+}
+
+async function liveSignIn(page) {
+  await page.goto(`${BASE}/index.html`);
+  await page.fill('#signin-name', 'Seojin Lee');
+  await page.fill('#signin-pass', 'a-long-password');
+  await page.click('form button[type=submit]');
+}
+const conn = (page, text, timeout = 9000) => page.waitForFunction((t) => document.querySelector('.conn')?.textContent === t, text, { timeout });
+
+await check('live: only the public schema, and sign-out leaves the online site signed in', async (page) => {
+  const f = await fakeSupabase(page);
+  await page.addInitScript(() => localStorage.setItem('sfmo-online-auth', 'theirs'));
+  await liveSignIn(page);
+  await page.waitForSelector('.rail');
+  await conn(page, 'Live');
+  await go(page, 'admin/teams');
+  await page.waitForFunction(() => document.querySelector('.team-num')?.textContent.includes('02'));
+  expect([...f.profiles].join() === 'public', `schemas asked for: ${[...f.profiles]}`);
+  expect(/sfmo-grading-/.test(f.topic), `channel ${f.topic}`);
+  const names = await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]);
+  const other = names.filter((k) => !k.startsWith('sfmo-grading-') && k !== 'sfmo-online-auth');
+  expect(!other.length, `browser storage outside sfmo-grading-: ${other}`);
+  await page.click('text=Sign out');
+  await page.waitForSelector('#signin-name');
+  expect((await page.evaluate(() => localStorage.getItem('sfmo-online-auth'))) === 'theirs', 'the online sign-in was removed');
+  expect((await page.evaluate(() => localStorage.getItem('sfmo-grading-auth'))) === null, 'still signed in here');
+});
+
+await check('live: a sign-in that is not grading staff gets no further', async (page) => {
+  const f = await fakeSupabase(page, { staff: false });
+  await liveSignIn(page);
+  await page.waitForFunction(() => /turned off|not a grading/i.test(document.body.textContent));
+  expect(!(await page.$('.rail')), 'the grading pages opened');
+  expect((await page.evaluate(() => localStorage.getItem('sfmo-grading-auth'))) === null, 'the session was kept');
+  expect([...f.paths].filter((p) => p.startsWith('/rest/')).join() === '/rest/v1/staff', `read ${[...f.paths]}`);
+});
+
+await check('live: with no realtime left, changes still arrive and nobody is told to stop', async (page) => {
+  const f = await fakeSupabase(page, { realtime: 'full' });
+  await liveSignIn(page);
+  await page.waitForSelector('.rail');
+  await go(page, 'admin/teams');
+  await page.waitForFunction(() => document.querySelectorAll('.team-num').length === 1);
+  await page.waitForTimeout(1500);
+  expect(f.joins >= 1, 'realtime was never tried');
+  expect(!(await page.isVisible('.statusbar')), 'it said Not connected while the database answers');
+  f.tables.teams.push({ team: '07', name: 'Seven', dq: false });
+  await page.waitForFunction(() => document.querySelectorAll('.team-num').length === 2, null, { timeout: 5000 });
+  await conn(page, 'Live');
+  // The database stops answering as well: now it says so, until it answers again.
+  f.down = true;
+  await conn(page, 'Offline');
+  expect(await page.isVisible('.statusbar'), 'nothing said it was offline');
+  f.down = false;
+  await conn(page, 'Live');
+  // Realtime comes back by itself.
+  f.realtime = 'ok';
+  const at = f.joins;
+  await page.waitForTimeout(6000);
+  expect(f.joins > at, 'it did not try realtime again');
+  const settled = f.joins;
+  await page.waitForTimeout(4000);
+  expect(f.joins === settled, `kept rejoining: ${settled} then ${f.joins}`);
+  await conn(page, 'Live');
+}, { allow: /status of 503/ });
+
+await check('live: a channel the server closes is joined again, once', async (page) => {
+  const f = await fakeSupabase(page);
+  await liveSignIn(page);
+  await page.waitForSelector('.rail');
+  await conn(page, 'Live');
+  await page.waitForTimeout(500);
+  const before = f.joins;
+  f.sockets.at(-1).send(JSON.stringify({ topic: f.topic, event: 'phx_close', ref: null, payload: {} }));
+  await page.waitForTimeout(8000);
+  expect(f.joins === before + 1, `joined ${f.joins - before} times`);
+  await conn(page, 'Live');
 });
 
 await browser.close();

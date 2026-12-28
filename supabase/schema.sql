@@ -5,10 +5,30 @@
 -- creates what is missing and replaces functions and policies in place, and it
 -- never deletes contest data.
 --
+-- THIS DATABASE IS SHARED. The online division's site lives in the same Supabase
+-- project. The two are kept apart:
+--   grading (this file)  schema public, the people in public.staff, and sign-ins
+--                        that end in @sfmo.local
+--   online site          schema online, its own list of people, and sign-ins with
+--                        a different ending
+-- Nothing here may read, change or refer to the other side, and being signed in
+-- is not enough for anything here: every rule asks for a row in public.staff.
+-- Shared by both, so change with care: the auth schema, the extensions, the
+-- supabase_realtime publication (this file only adds its own tables), the API
+-- keys and the project's settings. See "Shared database" in README.md.
+--
 -- Space: a whole contest is well under 1 MB (one row per answer sheet, one per
 -- guts set, one per Mystery Dive action; answers are text arrays). The free
 -- tier's 500 MB is not a constraint.
 -- =============================================================================
+
+-- Names below carry no schema, so make sure they land in public.
+do $$
+begin
+  if current_schema() is distinct from 'public' then
+    raise exception 'Stopped: this belongs in the public schema, and the current one is %. Nothing was changed.', current_schema();
+  end if;
+end $$;
 
 create extension if not exists pgcrypto;
 
@@ -174,7 +194,7 @@ create table if not exists staff (
 );
 
 -- Who is signed in right now (the admin's Accounts page shows it).
-drop table if exists graders;
+drop table if exists public.graders;
 create table if not exists presence (
   id        uuid primary key,
   last_seen timestamptz not null default now()
@@ -201,7 +221,7 @@ end $$;
 -- Who is who. Only an active row in `staff` counts: an account anybody else
 -- creates (if sign-up were left on) is signed in but sees nothing.
 -- -----------------------------------------------------------------------------
-drop function if exists jwt_email();
+drop function if exists public.jwt_email();
 
 create or replace function jwt_uid() returns uuid
 language sql stable as $$
@@ -333,7 +353,7 @@ end $$;
 -- One statement, so twenty people opening the same sheet at once get exactly
 -- one winner.
 -- -----------------------------------------------------------------------------
-drop function if exists claim_sheet(text, text, text, text, int);
+drop function if exists public.claim_sheet(text, text, text, text, int);
 create or replace function claim_sheet(p_scope text, p_ref text, p_client text, p_ttl int default 120)
 returns text language plpgsql security invoker as $$
 declare
@@ -362,8 +382,8 @@ $$;
 -- the answer against the key, and refuses a problem the team already cashed in.
 --   rescue / sabotage / wrong: any staff;  nuke / salvage: admins.
 -- -----------------------------------------------------------------------------
-drop function if exists mystery_act(text, text, text, int, text, text);
-drop function if exists mystery_act(text, text, text, int, text);
+drop function if exists public.mystery_act(text, text, text, int, text, text);
+drop function if exists public.mystery_act(text, text, text, int, text);
 create or replace function mystery_act(
   p_kind text, p_team text, p_target text, p_problem int, p_answer text,
   p_amount numeric default null, p_duration numeric default null)
@@ -399,7 +419,8 @@ begin
     end if;
     -- One action per team at a time, so two proctors cannot cash in the same
     -- problem for the same team in the same instant.
-    perform pg_advisory_xact_lock(hashtext('mystery:' || p_team));
+    -- (Lock names are shared by the whole database, hence the prefix.)
+    perform pg_advisory_xact_lock(hashtext('sfmo-grading:mystery:' || p_team));
     select answer into k from answer_key where round = 'mystery' and problem = p_problem;
     if p_kind <> 'wrong' then
       if not answer_right(p_answer, k) then
@@ -466,7 +487,7 @@ end $$;
 
 -- Undo (or redo) an action. Staff may undo their own within 10 minutes;
 -- admins may undo or restore anything.
-drop function if exists mystery_undo(bigint, boolean, text);
+drop function if exists public.mystery_undo(bigint, boolean, text);
 create or replace function mystery_undo(p_id bigint, p_undone boolean)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare ev mystery_events;
@@ -496,6 +517,14 @@ end $$;
 -- there is always at least one active admin, and nobody demotes, disables or
 -- deletes their own account.
 -- -----------------------------------------------------------------------------
+-- Sign-ins are shared with the online site, so these functions only ever touch
+-- one that is this site's own: the person is in staff and the address matches.
+-- Null for anything else.
+create or replace function grading_login(p_id uuid) returns uuid
+language sql stable security definer set search_path = public, pg_temp as $$
+  select u.id from staff s join auth.users u on u.id = s.id and u.email = s.login || '@sfmo.local' where s.id = p_id
+$$;
+
 create or replace function staff_create(p_name text, p_login text, p_role text, p_password text)
 returns uuid language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 declare
@@ -533,6 +562,7 @@ begin
   if not is_admin() then raise exception 'Only an admin can change accounts.' using errcode = '42501'; end if;
   select * into cur from staff where id = p_id for update;
   if not found then raise exception 'No such account.'; end if;
+  if grading_login(p_id) is null then raise exception 'That is not a grading sign-in.' using errcode = 'P0001'; end if;
   if p_id = jwt_uid() and (p_role <> 'admin' or not p_active) then
     raise exception 'You cannot demote or turn off your own account.' using errcode = 'P0001';
   end if;
@@ -558,6 +588,7 @@ begin
   if not is_admin() then raise exception 'Only an admin can reset passwords.' using errcode = '42501'; end if;
   if length(p_password) < 10 then raise exception 'Passwords need at least 10 characters.' using errcode = 'P0001'; end if;
   if not exists (select 1 from staff where id = p_id) then raise exception 'No such account.'; end if;
+  if grading_login(p_id) is null then raise exception 'That is not a grading sign-in.' using errcode = 'P0001'; end if;
   update auth.users set encrypted_password = crypt(p_password, gen_salt('bf', 10)), updated_at = now() where id = p_id;
   -- Signs the person out everywhere; the new password is the way back in.
   if p_id <> jwt_uid() then delete from auth.sessions where user_id = p_id; end if;
@@ -565,14 +596,17 @@ end $$;
 
 create or replace function staff_delete(p_id uuid)
 returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  sign_in uuid := grading_login(p_id);
 begin
   if not is_admin() then raise exception 'Only an admin can remove accounts.' using errcode = '42501'; end if;
   if p_id = jwt_uid() then raise exception 'You cannot remove your own account.' using errcode = 'P0001'; end if;
+  if not exists (select 1 from staff where id = p_id) then raise exception 'No such account.'; end if;
   -- Everything they entered stays, with their name on it.
   delete from staff where id = p_id;
   delete from presence where id = p_id;
   delete from claims where holder_id = p_id;
-  delete from auth.users where id = p_id;
+  delete from auth.users where id = sign_in;
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -620,7 +654,7 @@ begin
   should := s.freeze_mode = 'frozen'
          or (s.freeze_mode = 'auto' and e > 0 and c.duration_s - e <= s.freeze_minutes * 60);
   if should and s.guts_snapshot is null then
-    perform pg_advisory_xact_lock(hashtext('guts_board'));
+    perform pg_advisory_xact_lock(hashtext('sfmo-grading:guts_board'));
     select * into s from settings where id = 1;
     if s.guts_snapshot is null then
       update settings set guts_snapshot = guts_live_rows(), guts_frozen_at = now() where id = 1
@@ -727,6 +761,7 @@ begin
   -- Only the board function and the triggers call these.
   revoke all on function guts_live_rows() from public, anon, authenticated;
   revoke all on function stamp_entered_by() from public, anon, authenticated;
+  revoke all on function grading_login(uuid) from public, anon, authenticated;
   -- Pin every helper's search path (Supabase security advisor, lint 0011).
   foreach fn in array array[
     'touch_updated_at()', 'jwt_uid()', 'norm_answer(text)', 'answer_right(text, text)',

@@ -1,13 +1,13 @@
 // Results: standings for every round, the combined team score, a per-problem
 // check that catches a wrong key early, and CSV exports.
 
-import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.27.3';
-import { flip, slideIndicator } from './motion.js?v=2026.12.27.3';
+import { h, fill, download, fmtNum, plural } from './ui.js?v=2026.12.28.1';
+import { flip, slideIndicator } from './motion.js?v=2026.12.28.1';
 import {
   individualStandings, gutsStandings, mysteryStandings, combinedStandings, clockElapsed, clockPhase,
   tieNotes, teamRule, parseEstimate, formatOff,
   keyGaps, toCsv, normAnswer, markAnswer, gutsProblemNumber, formatClock, ordinal, table, td,
-} from './screens-common.js?v=2026.12.27.3';
+} from './screens-common.js?v=2026.12.28.1';
 
 const TABS = [
   ['overall', 'Teams overall'],
@@ -39,7 +39,7 @@ const estimateCell = (r) => {
 const rowCls = (rows) => (i) => (rows[i].dq ? 'dq' : rows[i].place && rows[i].place <= 3 ? 'podium' : null);
 
 export function resultsScreen({ store }) {
-  let tab = sessionStorage.getItem('sfmo-results-tab') || 'overall';
+  let tab = sessionStorage.getItem('sfmo-grading-results-tab') || 'overall';
   let filter = '';
   let lastTick = 0;
   let current = null;
@@ -59,7 +59,7 @@ export function resultsScreen({ store }) {
     onClick: () => {
       if (tab === k) return;
       tab = k;
-      sessionStorage.setItem('sfmo-results-tab', k);
+      sessionStorage.setItem('sfmo-grading-results-tab', k);
       render();
     },
   }, label));
